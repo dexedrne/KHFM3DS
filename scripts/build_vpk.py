@@ -114,9 +114,9 @@ def archive(version, log, title, elf_sha, gummi, disc_name, pkg_name=None):
             name = sfo[keys + key:sfo.index(b"\0", keys + key)].decode()
             value = sfo[values + offset:values + offset + length]
             fields[name] = value.rstrip(b"\0").decode() if fmt == 0x204 else value.hex()
-        if fields.get("TITLE_ID") != "KHDC00001" or fields.get("TITLE") != title:
+        if fields.get("TITLE_ID") != "KHAC00001" or fields.get("TITLE") != title:
             raise RuntimeError(f"Wrong VPK title ID or title: {fields.get('TITLE_ID')} {fields.get('TITLE')!r}, "
-                               f"expected KHDC00001 {title!r}")
+                               f"expected KHAC00001 {title!r}")
     folder = BUILD / "VPK"
     folder.mkdir(parents=True, exist_ok=True)
     # --name (make vpk NAME=...): a release package's own file name, e.g. KH_VITA_REMIX_0.3_EN; its symbols,
@@ -142,7 +142,7 @@ def archive(version, log, title, elf_sha, gummi, disc_name, pkg_name=None):
         "version": version, "built_at": datetime.now().astimezone().isoformat(),
         "vpk": str(destination.relative_to(ROOT)), "size": destination.stat().st_size,
         "sha256": hashlib.sha256(destination.read_bytes()).hexdigest(),
-        "title_id": "KHDC00001", "title": title, "lang": "any",
+        "title_id": "KHAC00001", "title": title, "lang": "any",
         "build_disc": disc_name, "build_disc_elf_sha256": elf_sha,
         "source_commit": source_commit,
         "symbols": str(archived_elf.relative_to(ROOT)), "vita_elf_sha256": vita_elf_sha,
@@ -218,7 +218,7 @@ def main():
     release = re.fullmatch(r"(\d+)\.(\d)\.0", version) or (args.public and re.fullmatch(r"(\d+)\.(\d)\.(\d)", version))
     if args.public and not release:
         parser.error("--public takes a version like 0.4.5 (one-digit minor and patch)")
-    title = "Kingdom Hearts - VITA REMIX" if release else f"Kingdom Hearts - VITA REMIX {version}"
+    title = "KHFM - Action" if release else f"KHFM - Action {version}"
     env = dict(os.environ, VITASDK=str(sdk), VITAGL=str(vgl), KH1_VITA_DEPS=str(deps),
                KH1_BUILD_VERSION=version, KH1_TITLE=title, LC_ALL="C",
                PATH=str(sdk / "bin") + os.pathsep + os.environ.get("PATH", ""))

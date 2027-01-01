@@ -1,4 +1,60 @@
-# Kingdom Hearts Final Mix for the New 3DS
+# KHFM Action · New 3DS and PS Vita
+
+[Download Action Preview 1](https://github.com/dexedrne/KHFM3DS/releases/tag/action-v0.1.0) · [Vita installation](README.vita.md#installing-on-the-vita) · [New 3DS installation](#playing)
+
+Build Drive with three clean hits, then choose between a healing combo and a counter. This fork of [KHFM3DS](https://github.com/zapputeevee/KHFM3DS) uses the shared Final Mix command, motion and damage routines on both handhelds.
+
+**Experimental.** Host tests cover command input, hit rewards, the air burst and model conversion. Neither console has been play-tested with these changes. Back up your memory card folder before trying the preview. The apps have separate install IDs from the original ports but share their data and save folders.
+
+## Choose a fighter
+
+Install the package for your device. Put your own PS2 Final Mix disc image beside the settings file as `kh1.iso`. Add or update the line below in that file, then restart the game. Keep any other settings you already use.
+
+| Device | Package | Settings file | Sora | Roxas profile |
+| --- | --- | --- | --- | --- |
+| New 3DS, New 3DS XL or New 2DS XL | CIA | `/3ds/kh1/env.txt` | `KH1_ACTION=1` | `KH1_ACTION=2` |
+| Vita | VPK | `ux0:data/kh1/config.txt` | `action=1` | `action=2` |
+
+Omit the setting or use zero for the original controls. Sora repeats attacks every nine command updates and bursts for six. The Roxas profile repeats every six updates and bursts for nine. It works without the optional field costume.
+
+## Fight
+
+In a battle, leave the cursor on **Attack**. Hold the attack button to chain swings. A tap while Attack is grey can wait up to five more command updates for an opening. The game still decides when a swing is legal. Party hits and blocked hits earn no Drive. Hits have to land at least 12 updates apart to earn separate bars.
+
+| Move | New 3DS | Vita (Japanese layout) |
+| --- | --- | --- |
+| Attack | A | Circle |
+| Jump | B | Cross |
+| Air burst | Steer in a jump and tap Y | Steer in a jump and tap Square |
+| Light Drive | Hold X and tap A | Hold Triangle and tap Circle |
+| Shadow Drive | Hold X and tap Y | Hold Triangle and tap Square |
+
+Use the burst once per jump. It boosts movement and gives no invulnerability. With swapped Vita buttons, use the button mapped to Attack. The Drive meter appears in the lower map header on New 3DS and above the field on Vita.
+
+- **Light** spends three bars. Land three hits within 90 updates of each other to add four damage and recover up to six HP. Each hit needs at least 12 updates of separation.
+- **Shadow** spends three bars. Air burst, then connect within 90 updates for a 50% damage bonus rounded down. Each burst arms one counter.
+
+Both last 480 command updates. The displayed seconds assume 60 updates per second. The meter resets outside battle.
+
+## Local Roxas costume
+
+Use Python 3 with NumPy and your own compatible `FAE_ROXAS.mdlx`. Run this from the repository root, then put `roxas.bin` next to `kh1.iso` and select profile 2.
+
+```sh
+python3 tools/action/roxas.py /path/to/FAE_ROXAS.mdlx roxas.bin
+```
+
+The converter fits the head and its texture to the standard field rig. The body, weapons, motion, hitboxes, portraits and story are still Sora’s. Special world models and cinematics have no dedicated replacements. Remove the file to keep the faster profile with the original model. Keep the generated file private.
+
+## Test the combat rules
+
+```sh
+make test-action
+```
+
+Build the two ports in separate checkouts or build Vita first. The New 3DS preparation step applies its own patches inside the decompilation submodule. Both builds require a local disc image. The English v2.001 patch is supported by the preparation step.
+
+## Original New 3DS port
 
 An unofficial fan port of **Kingdom Hearts Final Mix** (PS2) to the New Nintendo 3DS. Beta.
 
@@ -9,7 +65,7 @@ It is not made, approved or supported by Disney or Square Enix. Kingdom Hearts, 
 Neither this repository nor the built program holds the game's data. You need your own copy of the game as a disc image. Please do not ask
 for one, and do not post one, or files made from one, in the issues.
 
-## Status
+## Upstream New 3DS status
 
 | | |
 |---|---|
@@ -47,7 +103,7 @@ You need Python 3.11 or later, git, make, Docker (with about 4 GB of memory for 
 `debian:trixie-slim` for the packing.
 
 ```bash
-git clone https://github.com/zapputeevee/KHFM3DS
+git clone https://github.com/dexedrne/KHFM3DS
 cd KHFM3DS
 python3 -I tools/n3ds/prepare.py /path/to/your/kh1.iso
 bash tools/n3ds/release.sh
@@ -62,7 +118,7 @@ How the port works: [host/n3ds/README.md](host/n3ds/README.md).
 
 ## Credits
 
-This port stands on other people's work:
+The handheld fork builds on [zapputeevee’s New 3DS port](https://github.com/zapputeevee/KHFM3DS) and the projects credited below.
 
 - [kh1-vita](https://github.com/ShayVD/kh1-vita) by ShayVD and contributors: the PS Vita port this one is made from. Its history is kept here, and its
   own README is [README.vita.md](README.vita.md).

@@ -1,0 +1,13 @@
+diff --git a/tools/shift/cut_pieces.py b/tools/shift/cut_pieces.py
+index 90575e0..c967f33 100644
+--- a/tools/shift/cut_pieces.py
++++ b/tools/shift/cut_pieces.py
+@@ -39,6 +39,8 @@ def main() -> int:
+     # the English fan patch's ELF is accepted too (kh1.toml [english], docs/english-patch.md): only
+     # for checking the KH1_EN_TARGET variants against it, never for the matching build
+     pins = (cfg["target"]["sha256"].lower(), cfg.get("english", {}).get("sha256", "").lower())
++    # English v2.001, also recognized by the port disc map.
++    pins += ("ef2a55e961fd26f6a542a43a4bc484acee79c8c48cb55b37f30157240deef2f0",)
+     if hashlib.sha256(raw).hexdigest() not in pins:
+         sys.exit(f"error: {path}: SHA-256 does not match kh1.toml")
+     elf = Elf(raw, path)

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "n3ds.h"
+#include "../ovr/action_hud.h"
 
 #define FM_DIR "sdmc:/3ds/kh1/fieldmaps/"
 enum { W = 320, H = 240, TOP = 58, END = 205 };
@@ -149,11 +150,11 @@ static bool heart(void) { /* into the picture: the heart, and the name of the ro
     return true;
 }
 /* the pictures a second, small, in the header's corner (for the tests; the console's own font) */
-static void number(u16 *fb) {
+static void number(u16 *fb, const char *drive) {
     PrintConsole *c = consoleGetDefault();
-    char s[12];
-    int i, x, y, n = snprintf(s, sizeof s, "%u FPS", (fps + 5) / 10), at = W - 4 - 8 * n;
-    paint(fb, W - 62, 3, W, 13);
+    char s[32];
+    int i, x, y, n = snprintf(s, sizeof s, "%s%s%u FPS", drive, *drive ? "   " : "", (fps + 5) / 10), at = W - 4 - 8 * n;
+    paint(fb, W - 238, 3, W, 13);
     for (i = 0; i < n; i++) {
         const u8 *g = c->font.gfx + 8 * ((u8)s[i] - c->font.asciiOffset);
         for (x = -1; x < 8; x++) for (y = -1; y < 9; y++) {
@@ -161,7 +162,7 @@ static void number(u16 *fb) {
             fb[(at + i * 8 + x) * H + H - 1 - (4 + y)] = lit(in ? 0xFFDF : 0x0884);
         }
     }
-    GSPGPU_FlushDataCache(fb + (W - 62) * H, 62 * H * 2);
+    GSPGPU_FlushDataCache(fb + (W - 238) * H, 238 * H * 2);
     fps_shown = fps;
 }
 /* what the marker is at a point so far from its place: colour, and how much of it (0 to 255) */
@@ -266,7 +267,13 @@ static void draw(void) {
         mark(fb, true);
     }
     else if (on && !titled && !hidden) mark(fb, false); /* (its thread may not be there) */
-    if ((full || fps_shown != fps) && step_ == STEADY) number(fb);
+    static unsigned shown;
+    char label[20];
+    unsigned meter = kh1_action_label(label, sizeof label);
+    if ((full || fps_shown != fps || meter != shown) && step_ == STEADY) {
+        number(fb, label);
+        shown = meter;
+    }
     LightLock_Unlock(&pen);
 }
 

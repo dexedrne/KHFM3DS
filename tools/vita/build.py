@@ -42,8 +42,8 @@ import returncheck  # noqa: E402
 import shaderseed  # noqa: E402
 
 # KH1_TITLE / KH1_APP_VER: scripts/build_vpk.py's versioned archives override them.
-TITLE = os.environ.get("KH1_TITLE", "Kingdom Hearts - VITA REMIX")
-TITLE_ID = "KHDC00001"
+TITLE = os.environ.get("KH1_TITLE", "KHFM - Action")
+TITLE_ID = "KHAC00001"
 VERSION = os.environ.get("KH1_APP_VER", "00.01")
 
 # census.py's host flags for ARM: gnu89 and the gcc 2.96 leniencies, char signed as on the EE

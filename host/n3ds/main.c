@@ -1296,6 +1296,7 @@ int main(void) {
     setenv("KH1_HOST_NATMATS", "21", 1);  /* as many matrices a draw as the chip's shader holds (gpu.c) */
     setenv("KH1_HOST_WIDE", "400:240", 1);
     env_file();
+    if (getenv("KH1_ACTION")) { extern int kh1_action; kh1_action = atoi(getenv("KH1_ACTION")); }
     spare_start();
     heap_less();
     gpu_log = getenv("KH1_N3DS_TEXLOG");

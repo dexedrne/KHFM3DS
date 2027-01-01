@@ -81,3 +81,7 @@ func_0023e160	-	host/ovr/hudfan.c	gauge: an HP / MP gauge arc; with hudnat=1 wri
 func_00244a10	-	host/ovr/hudicons.c	counter: a munny pickup; counts the starts for the Vita's hudadd log (re-armed per start)
 # #538: two variables that are one image on the PS2 (hudicons.c; no switch: without it the rows are another variable's bytes)
 func_00239368	-	host/ovr/hudicons.c	hud: the HUD's palette sheet put together from its two variables, then uploaded (munny and EXP numbers, marks)
+func_0012e4b0	-	host/ovr/action.c	field command input and Drive activation
+func_001349d0	-	host/ovr/action.c	confirmed player hits and Drive rewards
+func_00126e80	-	host/ovr/action.c	air movement burst
+func_00162058	-	host/ovr/action.c	local field costume at model relocation

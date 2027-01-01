@@ -43,6 +43,12 @@ elif run("git", "apply", "--check", "-R", PATCH, cwd=DECOMP, quiet=True):
 else:
     sys.exit("prepare: patches/decomp-3ds.patch fits decomp/ neither way. Run: %s\nand then this again (changes of your own in decomp/ are lost by it)" % AGAIN)
 
+DISC = ROOT / "patches" / "decomp-v2001.patch"
+if run("git", "apply", "--check", DISC, cwd=DECOMP, quiet=True):
+    must(DISC.name, "git", "apply", DISC, cwd=DECOMP)
+elif not run("git", "apply", "--check", "-R", DISC, cwd=DECOMP, quiet=True):
+    sys.exit("prepare: cannot apply " + DISC.name)
+
 sys.path.insert(0, str(ROOT / "tools" / "shift"))
 from extract_kingdom import Image  # noqa: E402
 

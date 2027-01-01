@@ -195,9 +195,13 @@ def defaults(root, names):
         rel, t = os.path.relpath(f, root), strip_comments(raw)
         if rel == VITA_MAIN:
             boot = boot_sets(t, names)
+        # Shared files can select different cache sizes for the two ports.
+        vita_numbers = dict(re.findall(
+            r"(?m)^#ifdef KH1_N3DS\s+#define (\w+) \d+\s+#else\s+#define \1 (\d+)\s+#endif", t))
         for nm in sorted(here & set(WORD.findall(t))):
             for m in re.compile(DEF % re.escape(nm), re.M).finditer(t):
-                res[nm].append((rel, norm(m.group(3)) if m.group(3) else "(none: 0)"))
+                value = norm(m.group(3)) if m.group(3) else "(none: 0)"
+                res[nm].append((rel, vita_numbers.get(value, value)))
     for nm, found in res.items():
         if nm in boot:
             res[nm] = [(VITA_MAIN + ", before config.txt is read", boot[nm])]

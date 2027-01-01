@@ -1,11 +1,11 @@
 # The game's CIA: a New 3DS title with 124 MB, 804 MHz, the L2 cache and core 2.
 BasicInfo:
-  Title: KH1N3DS
-  ProductCode: CTR-H-KH1F
+  Title: KHACTION
+  ProductCode: CTR-H-KHAC
   Logo: Homebrew
 TitleInfo:
   Category: Application
-  UniqueId: 0xF4B32
+  UniqueId: 0xF4B33
 Option:
   UseOnSD: true
   FreeProductCode: true

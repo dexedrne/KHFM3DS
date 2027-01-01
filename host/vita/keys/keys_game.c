@@ -65,6 +65,7 @@ int kh1_keys_game(char *line, char *v) {
     }
     else if (strcmp(line, "discany") == 0) { extern int kh1_disc_any; kh1_disc_any = atoi(v); } /* 2026-12-11 (lang.c) */
     else if (strcmp(line, "western") == 0) { extern int kh1_disc_western; kh1_disc_western = atoi(v); } /* lang.c */
+    else if (strcmp(line, "action") == 0) { extern int kh1_action; kh1_action = atoi(v); }
     else if (strcmp(line, "trictx") == 0) { extern int kh1_trictx; kh1_trictx = atoi(v); } /* 2026-12-03 (cmdmenu) */
     else if (strcmp(line, "scenetime") == 0) kh1_scene_time = atoi(v) != 0; /* 2026-11-15 (host/ovr/scenetime.c) */
     else if (strcmp(line, "hudnat") == 0) { extern int kh1_hud_nat; kh1_hud_nat = atoi(v) != 0; } /* 2026-12-14 (hudfan.c) */

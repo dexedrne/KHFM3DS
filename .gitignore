@@ -23,6 +23,10 @@ eboot.bin
 *.ISO
 *.bin
 *.BIN
+*.mdlx
+*.mset
+*.mdls
+*.mesh
 *.cue
 *.img
 *.IMG

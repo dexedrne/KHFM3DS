@@ -1,7 +1,7 @@
 # kh1-decomp's settings for vita-port-kit's hardware-run tools (third_party/vita-port-kit/vita/tools; the wrappers
 # tools/vita/hw_run.sh, hw_check.sh and hw_ftp.py set HW_GAME to this file). Sourced by bash; the plain KEY=VALUE
 # lines are also read by hw_ftp.py. Settings and hooks: third_party/vita-port-kit/vita/tools/hw.game.example.
-HW_TITLE_ID=KHDC00001
+HW_TITLE_ID=KHAC00001
 HW_NAME="kh1-decomp"
 HW_DATA=ux0:data/kh1
 HW_LOG=kh1.log

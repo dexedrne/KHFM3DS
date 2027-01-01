@@ -557,10 +557,12 @@ static void fps_osd(void) {
 }
 
 /* display.c's draw, inside vita2d's open scene after the picture: the FPS counter, and the menu while it is up */
+#include "../ovr/action_hud.h"
 void kh1_vita_menu_draw(void) {
     char b[64];
     int i, t, nr = rows_of(tab);
-    if (!kh1_vita_fps_osd && !open_) return;
+    unsigned meter = kh1_action_label(b, sizeof b);
+    if (!kh1_vita_fps_osd && !open_ && !meter) return;
     if (!font) { /* the system font (ScePgf) */
         static int tried;
         if (tried) return;
@@ -572,6 +574,10 @@ void kh1_vita_menu_draw(void) {
         }
     }
     if (kh1_vita_fps_osd) fps_osd();
+    if (meter && !open_) {
+        vita2d_draw_rectangle(14, 6, 184, 26, RGBA8(0, 0, 0, 160));
+        vita2d_pgf_draw_text(font, 21, 25, RGBA8(255, 213, 98, 255), 0.9f, b);
+    }
     if (!open_) return;
     if (open_ == 2) { /* the cutscene pause menu, in the middle of the screen */
         vita2d_draw_rectangle(0.0f, 0.0f, 960.0f, 544.0f, RGBA8(0, 0, 0, 120));

@@ -1,4 +1,4 @@
-# kh1-vita
+# [KHFM Action](README.md) · Vita
 
 [English](README.vita.md) · Português (Brasil)
 
@@ -22,8 +22,8 @@ disco. Um VPK gerado aqui contém bytes do seu ELF, então **nunca compartilhe u
    `libshacccg.suprx` em `ur0:data/libshacccg.suprx`; o jogo compila os shaders com ele.
 2. **Compile o VPK** (veja [Compilar](#compilar)). Desde a 0.4 há **um VPK só para todos os discos suportados**:
    `make vpk RELEASE=0.4.0`. Não existem mais builds por idioma.
-3. **Instale.** Copie o VPK para o Vita e instale pelo VitaShell. A bolha é "Kingdom Hearts - VITA REMIX"
-   (title ID `KHDC00001`); a versão de um release fica na versão do app da bolha (a 0.4.0 mostra 00.40), e um build
+3. **Instale.** Copie o VPK para o Vita e instale pelo VitaShell. A bolha é "KHFM - Action"
+   (title ID `KHAC00001`); a versão de um release fica na versão do app da bolha (a 0.4.0 mostra 00.40), e um build
    de desenvolvimento leva a versão no nome.
 4. **Coloque a imagem do disco.** Copie a sua própria ISO para `ux0:data/kh1/kh1.iso`. Pode ser o Final Mix
    japonês, o patch em inglês ou a tradução PT-BR (veja [Discos suportados](#discos-suportados)). O VPK carrega os
@@ -58,8 +58,8 @@ O Vita precisa de `ur0:data/libshacccg.suprx`: os shaders são compilados no apa
 ## Compilar
 
 ```bash
-git clone --recurse-submodules https://github.com/ShayVD/kh1-vita
-cd kh1-vita
+git clone --recurse-submodules https://github.com/dexedrne/KHFM3DS
+cd KHFM3DS
 cp /caminho/do/seu/SLPS_251.98 /caminho/do/seu/LIBSSL.IRX decomp/
 make -C decomp toolchain
 make -C decomp

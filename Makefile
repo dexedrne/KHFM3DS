@@ -46,7 +46,13 @@ vita: vpk
 vita-armcheck: decomp-inputs
 	@$(PY) -I tools/vita/build.py --linux-arm
 
-test: check-assets
+.PHONY: test-action
+test-action:
+	@mkdir -p build
+	@$(CC) -std=c11 -Wall -Wextra -Werror tests/host/action_test.c -o build/action_test
+	@build/action_test
+
+test: check-assets test-action
 	@$(PY) tests/host/config_profiles_test.py
 	@mkdir -p $(DECOMP)/out
 	@tests/port_selftest.sh

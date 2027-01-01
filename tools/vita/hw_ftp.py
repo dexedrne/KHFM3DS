@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """vitacompanion's FTP and command port: vita-port-kit's hw_ftp.py
 (third_party/vita-port-kit/vita/tools/hw_ftp.py, its usage there) limited to
-this game's folders (tools/vita/hw.game: ux0:data/kh1, ux0:app/KHDC00001).
+this game's folders (tools/vita/hw.game: ux0:data/kh1, ux0:app/KHAC00001).
 
     VITA_IP=... python3 -I tools/vita/hw_ftp.py get ux0:data/kh1/kh1.log out/kh1.log
 """
