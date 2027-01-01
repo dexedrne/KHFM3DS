@@ -45,6 +45,26 @@ int main(void) {
     put(stats[0],0x3c,50);
     frame(ATTACK,0);
     assert(!seen && !kh1_action_label(label,sizeof label));
+    kh1_action=1;
+    frame(ATTACK,0);
+    assert(seen==ATTACK);
+    for(int i=0;i<8;i++) {
+        frame(ATTACK,0);
+        assert(!seen);
+    }
+    frame(ATTACK,0);
+    assert(seen==ATTACK);
+    frame(0,0);
+    cmd[6]=4;
+    frame(ATTACK,0);
+    assert(!seen);
+    cmd[6]=1;
+    D_002E2FD8[2]=1;
+    frame(ATTACK,ATTACK);
+    wait_frames(5);
+    D_002E2FD8[2]=0;
+    frame(0,0);
+    assert(!seen);
     kh1_action=2;
     frame(ATTACK,0);
     assert(seen==ATTACK);
@@ -97,6 +117,13 @@ int main(void) {
     assert(seen==EVADE);
     func_00126e80(actor[0],0,v);
     assert(v[3]==2);
+    put(actor[0],0x70,0);
+    wait_frames(1);
+    put(actor[0],0x70,2);
+    frame(EVADE,EVADE);
+    assert(!seen);
+    wait_frames(90);
+    strike(10);
     D_0037A378=2;
     frame(ATTACK,0);
     assert(!seen && !battle.player && !kh1_action_label(label,sizeof label));
