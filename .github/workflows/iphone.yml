@@ -1,0 +1,15 @@
+name: iPhone checks
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  controls:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test combat and compile the iPhone launcher and controls
+        run: bash iphone/build.sh --check

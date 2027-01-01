@@ -1,10 +1,40 @@
-# KHFM Action · New 3DS and PS Vita
+# KHFM Action · New 3DS, PS Vita and iPhone
 
 [Download Action Preview 2](https://github.com/dexedrne/KHFM3DS/releases/tag/action-v0.1.1) · [Vita installation](README.vita.md#installing-on-the-vita) · [New 3DS installation](#playing)
 
 Build Drive with three clean hits, then choose between a healing combo and a counter. This fork of [KHFM3DS](https://github.com/zapputeevee/KHFM3DS) uses the shared Final Mix command, motion and damage routines on both handhelds.
 
 **Experimental.** Host tests cover command input, hit rewards, the air burst and model conversion. Neither console has been play-tested with these changes. Back up your memory card folder before trying the preview. The apps have separate install IDs from the original ports but share their data and save folders.
+
+## KHSMC for iPhone
+
+KHSMC uses your PS2 Final Mix disc, the handheld decomp’s function maps and [PS2Apple](https://github.com/royilkom-alt/PS2Apple/tree/15086028ae00be887ad966aa75e7035f95d77bc7) to compile the game for arm64. The local build runs a desktop boot test, then packages a private IPA with touch controls, the Sora combat profile and an empty formatted memory card. Keep the resulting IPA private. It contains translated game code.
+
+On an Apple Silicon Mac with Xcode, Homebrew CMake and Ninja, Python 3.12 or newer and [mymcplus](https://pypi.org/project/mymcplus/), run these commands in the repository.
+
+```sh
+git submodule update --init decomp
+bash iphone/build.sh "/path/to/kh1.iso"
+```
+
+Run `bash iphone/build.sh --check` on a Mac to test combat and compile the iPhone controls without a disc.
+
+Sign KHSMC.ipa for your phone, install it and select the same ISO in Files. You can also put the image in the app’s Documents folder as `kh1.iso`. Save at a save point before closing the app.
+
+The beach title uses **Start** on touch or **Menu** or **B** on a controller. Tap New Game, Load or Special Movie directly, or use the D-pad and **B**. The picture stretches to fill the unfolded screen. Select **Settings → Graphics → Original 4:3** to restore the original proportions. Touch controls hide while a controller is connected, unless you enable **Touch with gamepad** in Settings.
+
+| Xbox layout | Original prompt | Action |
+| --- | --- | --- |
+| Left stick | Left stick | Move |
+| B | Circle | Attack or confirm |
+| A | Cross | Jump or cancel |
+| X | Square | Evade or dash in the air |
+| Y | Triangle | Context action |
+| Hold Y, tap B or X | Triangle + Circle or Square | Light or Shadow at three Drive bars |
+
+The touch buttons and Drive hints use Xbox letters. The game’s own tutorial art still uses PlayStation symbols.
+
+Experimental on iOS 18 and later. Startup and early tutorial checks cover the English v2.001 image. Full story progression, every battle and save recovery still need testing. The build uses PS2Apple’s GPL launcher and MIT runtime with SDL3, wgpu-native and Play MPEG. The package includes the component notices.
 
 ## Choose a fighter
 

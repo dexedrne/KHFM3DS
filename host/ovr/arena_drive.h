@@ -18,20 +18,21 @@ typedef struct {
 } ArenaDriveDisplay;
 
 static ArenaDriveDisplay drive_display(const ArenaDrive *drive, uint64_t frame){
-    if(!drive_active(drive,frame)) return (ArenaDriveDisplay){0};
+    if(!drive_active(drive,frame)) return (ArenaDriveDisplay){0,0,0,0};
     int progress=drive->kind==DRIVE_SHADOW?frame<drive->counter_until:
                  frame-drive->last_hit<=DRIVE_FOLLOWUP?drive->hits:0;
     return (ArenaDriveDisplay){
-        .kind=drive->kind,
-        .seconds=(drive->expires-frame+59)/60,
-        .progress=progress,
+        .kind=(uint8_t)drive->kind,
+        .seconds=(uint8_t)((drive->expires-frame+59)/60),
+        .progress=(uint8_t)progress,
         .rewarded=frame<drive->reward_until,
     };
 }
 
 static int drive_start(ArenaDrive *drive, int kind, uint64_t frame, unsigned bars){
     if(!kind || bars<DRIVE_COST || drive_active(drive,frame)) return 0;
-    *drive=(ArenaDrive){.kind=kind,.expires=frame+DRIVE_DURATION};
+    *drive=(ArenaDrive){.expires=frame+DRIVE_DURATION,.counter_until=0,.last_evade=0,
+                        .last_hit=0,.reward_until=0,.kind=kind,.hits=0};
     return 1;
 }
 
