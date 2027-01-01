@@ -15,7 +15,7 @@ def bundle(root, deps, exe):
     app = out/'Payload'/(name+'.app')
     build.app_bundle(deps,exe,app,profile)
     info = build.bundle_info(profile)
-    info.update(CFBundleVersion='4',CFBundleShortVersionString='0.1.3',PS2AppleCheckEEWindows=True)
+    info.update(CFBundleVersion='5',CFBundleShortVersionString='0.1.4',PS2AppleCheckEEWindows=True)
     info.update(plistlib.loads((out/'icon.plist').read_bytes()))
     (app/'Info.plist').write_bytes(plistlib.dumps(info))
     blank=root/'blank.ps2'
