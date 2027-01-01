@@ -1,4 +1,4 @@
-/* Optional, local RXH1 field costume. The file carries quantized vertices and
+/* Optional, local RXH1 or RXH2 field costume. The file carries quantized vertices and
  * indexed pixels only. Build the DMA commands here, never load pointers or code. */
 #include <stdio.h>
 
@@ -10,36 +10,42 @@
 #define RX_PATH "roxas.bin"
 #endif
 
-enum { RX_COUNT=581, RX_BATCH=19, RX_PACKETS=(RX_COUNT+RX_BATCH-1)/RX_BATCH,
-       RX_WORDS=4*(11*RX_COUNT+11*RX_PACKETS) };
+enum { RX_COUNT=581, RX_BATCH=19, RX_BLADE=478 };
+#define RX_WORDS(n) (44*((n)+((n)+RX_BATCH-1)/RX_BATCH))
+typedef int16_t RxTriangle[3][8];
 typedef struct {
     uint8_t magic[4], pixels[16384], colors[1024];
-    int16_t vertex[2][RX_COUNT][3][8];
+    RxTriangle vertex[2*RX_COUNT];
 } RxModel;
-static uint32_t rx_chain[2][RX_WORDS] __attribute__((aligned(64)));
+static uint32_t rx_head[RX_WORDS(2*RX_COUNT)] __attribute__((aligned(64)));
+static uint32_t rx_other[RX_WORDS(RX_COUNT)] __attribute__((aligned(64)));
 static RxModel rx;
+static struct {
+    uint32_t count;
+    uint8_t pixels[16384], colors[1024];
+    RxTriangle vertex[RX_BLADE];
+} rx_blade;
 
-static void rx_build(unsigned part) {
-    uint32_t *p = rx_chain[part];
+static void rx_build(uint32_t *p, const RxTriangle *tri, unsigned total, unsigned bone, float scale) {
     unsigned i, j, k, n;
-    for (i=0; i<RX_COUNT; i+=n) {
-        n = RX_COUNT-i > RX_BATCH ? RX_BATCH : RX_COUNT-i;
+    for (i=0; i<total; i+=n) {
+        n = total-i > RX_BATCH ? RX_BATCH : total-i;
         unsigned count = 8+11*n+1;
-        int last = i+n == RX_COUNT;
+        int last = i+n == total;
         p[0] = (last ? 0x70000000 : 0x10000000) | (count+1);
         p[2] = 0x01000101;
         p[3] = 0x6c008000 | (count<<16);
         p += 4;
-        p[1] = 150; /* the field head joint, slot 0 */
+        p[1] = bone;
         p += 32;
         for (j=0; j<n; j++) {
             p[0]=1; p[1]=176; p[2]=3;
             p[4]=3; p[5]=0x303e4000; p[6]=0x412;
             p += 8;
             for (k=0; k<3; k++) {
-                const int16_t *v=rx.vertex[part][i+j][k];
+                const int16_t *v=tri[i+j][k];
                 float fields[12]={v[0]/16384.f,v[1]/16384.f,v[2]/16384.f,0,
-                    v[3]/512.f,v[4]/512.f,v[5]/512.f,1,v[6]/8192.f,v[7]/8192.f,1,0};
+                    v[3]*scale,v[4]*scale,v[5]*scale,1,v[6]/8192.f,v[7]/8192.f,1,0};
                 __builtin_memcpy(p,fields,sizeof fields);
                 p += 12;
             }
@@ -49,20 +55,32 @@ static void rx_build(unsigned part) {
     }
 }
 
+static int rx_read(FILE *f) {
+    if (fread(&rx,1,sizeof rx,f)!=sizeof rx) return 0;
+    rx_blade.count=0;
+    if (!__builtin_memcmp(rx.magic,"RXH2",4)) {
+        if (fread(&rx_blade,1,sizeof rx_blade - sizeof rx_blade.vertex,f)!=
+            sizeof rx_blade - sizeof rx_blade.vertex) return 0;
+        if (rx_blade.count!=460 && rx_blade.count!=RX_BLADE) return 0;
+        if (fread(rx_blade.vertex,sizeof(RxTriangle),rx_blade.count,f)!=rx_blade.count) return 0;
+    } else if (__builtin_memcmp(rx.magic,"RXH1",4)) return 0;
+    if (fgetc(f)!=EOF || ferror(f)) return 0;
+    if (rx_blade.count) {
+        rx_build(rx_head,rx.vertex,2*RX_COUNT,150,1.f/512);
+        rx_build(rx_other,rx_blade.vertex,rx_blade.count,205,1.f/128);
+    } else {
+        rx_build(rx_head,rx.vertex,RX_COUNT,150,1.f/512);
+        rx_build(rx_other,rx.vertex+RX_COUNT,RX_COUNT,150,1.f/512);
+    }
+    return 1;
+}
+
 static int rx_load(void) {
     static int loaded;
     if (!loaded) {
         FILE *f=fopen(RX_PATH,"rb");
-        loaded=-1;
-        if (f) {
-            if (fread(&rx,1,sizeof rx,f)==sizeof rx && fgetc(f)==EOF &&
-                !ferror(f) && !__builtin_memcmp(rx.magic,"RXH1",4)) {
-                rx_build(0);
-                rx_build(1);
-                loaded=1;
-            }
-            fclose(f);
-        }
+        loaded=(f && rx_read(f)) ? 1 : -1;
+        if (f) fclose(f);
     }
     return loaded==1;
 }
@@ -106,18 +124,21 @@ void func_00162058(void *model) {
     uint32_t *h=model, *t=h+16;
     int swap=kh1_action==2 && h[0]==0x4a424f4d && h[1]==0x83ef8 &&
         h[4]==0x66300 && h[6]==0x82300 && h[8]==64 && t[0]==293 &&
-        t[3]==9 && t[11]==0x16c10 && t[15]==0x1f0f0 && t[39]==0x50b90 &&
+        t[3]==9 && t[11]==0x16c10 && t[15]==0x1f0f0 && t[37]==6 && t[38]==6 && t[39]==0x50b90 &&
         rx_load() && rx_fringe(t+0x16c10/4,t+0x1f0f0/4,0);
     if (swap) {
         uint8_t *data=model;
         rx_fringe(t+0x16c10/4,t+0x1f0f0/4,1);
         __builtin_memcpy(data+h[4]+2*16384,rx.pixels,16384);
         __builtin_memcpy(data+h[6]+2*1024,rx.colors,1024);
-        t[37]=t[38]=2;
+        if (rx_blade.count) {
+            __builtin_memcpy(data+h[4]+6*16384,rx_blade.pixels,16384);
+            __builtin_memcpy(data+h[6]+6*1024,rx_blade.colors,1024);
+        } else t[37]=t[38]=2;
     }
     kh1c_func_00162058(model);
     if (swap) {
-        t[15]=(uint32_t)(uintptr_t)rx_chain[0];
-        t[39]=(uint32_t)(uintptr_t)rx_chain[1];
+        t[15]=(uint32_t)(uintptr_t)rx_head;
+        t[39]=(uint32_t)(uintptr_t)rx_other;
     }
 }

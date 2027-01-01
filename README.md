@@ -1,6 +1,6 @@
 # KHFM Action · New 3DS and PS Vita
 
-[Download Action Preview 1](https://github.com/dexedrne/KHFM3DS/releases/tag/action-v0.1.0) · [Vita installation](README.vita.md#installing-on-the-vita) · [New 3DS installation](#playing)
+[Download Action Preview 2](https://github.com/dexedrne/KHFM3DS/releases/tag/action-v0.1.1) · [Vita installation](README.vita.md#installing-on-the-vita) · [New 3DS installation](#playing)
 
 Build Drive with three clean hits, then choose between a healing combo and a counter. This fork of [KHFM3DS](https://github.com/zapputeevee/KHFM3DS) uses the shared Final Mix command, motion and damage routines on both handhelds.
 
@@ -29,10 +29,10 @@ In a battle, leave the cursor on **Attack**. Hold the attack button to chain swi
 | Light Drive | Hold X and tap A | Hold Triangle and tap Circle |
 | Shadow Drive | Hold X and tap Y | Hold Triangle and tap Square |
 
-Use the burst once per jump. It boosts movement and gives no invulnerability. With swapped Vita buttons, use the button mapped to Attack. The Drive meter appears in the lower map header on New 3DS and above the field on Vita.
+Start each jump with one burst. It boosts movement and gives no invulnerability. With swapped Vita buttons, use the button mapped to Attack. The Drive meter appears in the lower map header on New 3DS and above the field on Vita.
 
 - **Light** spends three bars. Land three hits within 90 updates of each other to add four damage and recover up to six HP. Each hit needs at least 12 updates of separation.
-- **Shadow** spends three bars. Air burst, then connect within 90 updates for a 50% damage bonus rounded down. Each burst arms one counter.
+- **Shadow** spends three bars. Air burst, then connect within 90 updates for a 50% damage bonus rounded down. Each burst arms one counter. With the **Roxas** profile, landing the bonus damage in the air restores your burst. Finish the current burst before tapping again.
 
 Both last 480 command updates. The displayed seconds assume 60 updates per second. The meter resets outside battle.
 
@@ -44,7 +44,13 @@ Use Python 3 with NumPy and your own compatible `FAE_ROXAS.mdlx`. Run this from 
 python3 tools/action/roxas.py /path/to/FAE_ROXAS.mdlx roxas.bin
 ```
 
-The converter fits the head and its texture to the standard field rig. The body, weapons, motion, hitboxes, portraits and story are still Sora’s. Special world models and cinematics have no dedicated replacements. Remove the file to keep the faster profile with the original model. Keep the generated file private.
+For an optional second blade, run this command instead. Use a new output path if you already have a costume. You can also use `W_EX010_ROXAS_LIGHT.mdlx`.
+
+```sh
+python3 tools/action/roxas.py /path/to/FAE_ROXAS.mdlx roxas.bin --blade /path/to/W_EX010_ROXAS_DARK.mdlx
+```
+
+The head and optional blade follow the standard field rig. The second blade is cosmetic and stays on the free hand outside combat. It can clip through the body. The body, main weapon, motion, hitboxes, portraits and story are still Sora’s. Special world models and cinematics have no dedicated replacements. Remove the file to keep the faster profile with the original model. Keep the generated file private.
 
 ## Test the combat rules
 

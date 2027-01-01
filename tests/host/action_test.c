@@ -112,6 +112,12 @@ int main(void) {
     func_00126e80(actor[0],0,v);
     assert(v[3]>2);
     strike(15); strike(10);
+    assert(!battle.used);
+    frame(EVADE,EVADE);
+    assert(seen==EVADE);
+    wait_frames(10);
+    frame(EVADE,EVADE);
+    assert(!seen && battle.used);
     wait_frames(10);
     frame(EVADE,EVADE);
     assert(seen==EVADE);

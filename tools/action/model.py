@@ -112,7 +112,7 @@ class Packet:
 
 
 class Model:
-    def __init__(self, data):
+    def __init__(self, data, blade=False):
         h = 0x90
         assert R("<I", data, h)[0] == 3
         self.count, self.textures, self.bo, self.aux, ng = R("<HHIII", data, h + 16)
@@ -123,14 +123,13 @@ class Model:
         self.srt = np.array([r[6:] for r in records]).reshape(-1, 3, 4)
         self.rest = world(self.srt, self.parents)
         self.groups = []
-        # Only the head material is retargeted. Keep the field rig for the body.
-        assert self.count == 229 and len(records) == self.count and ng == 3
+        assert (self.count, ng) == ((12, 2) if blade else (229, 3)) and len(records) == self.count
         section = h
         for i in range(ng):
             _, mat, _, _, dma, pal, num, _ = R("<8I", data, section + 32 + 32 * i)
-            if mat != 1:
+            if mat != (0 if blade else 1):
                 continue
-            assert num == 121 and section + dma + 16 * num <= len(data)
+            assert (num in (12, 31, 27, 17) if blade else num == 121) and section + dma + 16 * num <= len(data)
             cursor = section + pal + 4
             limit = cursor + 4 * R("<I", data, cursor - 4)[0]
             tag = section + dma
@@ -156,7 +155,7 @@ class Model:
                 packets.append(packet)
             assert cursor == limit and tag == section + dma + 16 * num
             self.groups.append((mat, packets))
-        assert len(self.groups) == 1
+        assert len(self.groups) == (2 if blade else 1)
 
     def mesh(self, matrices):
         points, uv, faces, mats = [], [], [], []
@@ -166,19 +165,18 @@ class Model:
                 points.extend(packet.points(matrices))
                 uv.extend(packet.nodes[:, :2] / 4096)
                 for i, flag in enumerate(packet.nodes[:, 3]):
-                    if flag == 16:
+                    if flag == 16 or i < 2:
                         continue
-                    assert i >= 2
                     idx = start + i
                     faces.append((idx - 2, idx - 1, idx) if flag != 48 else (idx - 1, idx - 2, idx))
                     mats.append(mat)
         return tuple(map(np.array, (points, uv, faces, mats)))
 
 
-def head_texels(page):
-    """Address the odd texels of the 256-square PSMT8 image in 32-bit upload order."""
+def texels(page, height=256):
+    """Sample a 256-wide PSMT8 image in 32-bit upload order."""
     x = np.arange(1, 256, 2)[None, :]
-    y = x.T
+    y = np.arange(height // 128 - 1, height, height // 128)[:, None]
     block = (y & ~15) * 256 + (x & ~15) * 2
     bank = (((y + 2) >> 2) & 1) * 4
     row = (((y & ~3) >> 1) + (y & 1)) & 7

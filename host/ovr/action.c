@@ -85,7 +85,7 @@ int func_0012e4b0(void) {
     }
     if (press & (EVADE | JUMP)) {
         battle.buffer = battle.repeat = 0;
-        if ((press & EVADE) && state == 2 && !battle.used) {
+        if ((press & EVADE) && state == 2 && !battle.used && !battle.burst) {
             battle.used = 1;
             battle.burst = kh1_action == 2 ? 9 : 6;
             press &= ~EVADE;
@@ -134,6 +134,9 @@ int func_001349d0(void *target, void *message) {
     }
     int heal, damage = before - hp;
     int extra = drive_hit(&battle.drive, now, damage, &heal) - damage;
+    /* Recover one Roxas burst on a damaging airborne Shadow counter. */
+    if (kh1_action==2 && extra && battle.drive.kind==DRIVE_SHADOW &&
+        word(battle.player,0x70)==2) battle.used=0;
     void *player_stats = pointer(battle.player, 0x6c);
     if (heal && player_stats && word(player_stats, 0x3c) > 0)
         func_00141468(battle.player, heal);
