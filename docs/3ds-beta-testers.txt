@@ -1,0 +1,43 @@
+KINGDOM HEARTS FINAL MIX 3D - BETA 1 (build 53)
+An unofficial fan port. Not made or approved by Disney or Square Enix.
+
+WHAT YOU NEED
+- A New 3DS, New 3DS XL or New 2DS XL with Luma3DS. The old 3DS and 2DS do not work.
+- Your own Kingdom Hearts Final Mix (PS2) disc as an image. The game's data is not included.
+  For English, apply the English fan patch to your image first, on a computer. The port
+  reads the language from your image and patches nothing itself. (Only the English one has
+  been tested so far.)
+- About 5 GB free on the SD card.
+
+HOW TO INSTALL
+1. Copy your disc image to the SD card as  /3ds/kh1/kh1.iso
+2. Install kh1-3ds.cia with FBI.
+3. Start "Kingdom Hearts Final Mix 3D" from the HOME Menu.
+
+GOOD TO KNOW
+- START during a scene opens a pause menu where you can skip it.
+- Your saves are in /3ds/kh1/mc0/. Copy that folder now and then. It is a beta.
+- The load menu may open on the first save, not the newest. Look at the slot before
+  you load or save.
+- Keep at least 10 MB free on the SD card. Without room for a new save the game says
+  that it could not save, and your old save stays.
+- The 3D effect is not used.
+
+WHAT IS NOT FINISHED
+- The aim is 30 pictures a second everywhere. Busy places can still dip below it:
+  the First District with a fight in it, Kurt Zisa, and the last rooms of the
+  End of the World.
+- Nobody has played it from start to finish on a console yet.
+- Olympus Coliseum, with the English patch: the Guard Armor's feet stand still in one
+  match of the cups.
+
+IF SOMETHING GOES WRONG
+1. Write down where you were and what you were doing.
+2. Note what the lower screen says.
+3. Before you start the game again, copy these from the SD card and send them:
+     /3ds/kh1/log.txt
+     /3ds/kh1/stuck.txt    (if it is there; delete it from the card afterwards)
+     the newest file in /luma/dumps/arm11/   (if Luma3DS showed an error screen)
+If you have started the game again already, send log_1_ago.txt.
+Never send your disc image or any files made from it (also not report_*, shot_* or
+freeze.bin: they hold the game's pictures and models).

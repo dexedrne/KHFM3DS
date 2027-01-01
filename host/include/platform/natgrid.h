@@ -122,6 +122,13 @@ extern u32 kh1_natgrid_memo_hits, kh1_natgrid_memo_cells, kh1_natgrid_memo_batch
     kh1_natgrid_memo_miss[4], kh1_natgrid_memo_chk, kh1_natgrid_memo_bad;
 u32 kh1_natgrid_memo_chain(const u32 (*tags)[2], u32 from, u32 ntags, const KH1NatGridOut *o, u32 *cl, u32 *wl, u32 *nb,
                            u32 *nd);
+/* a far mesh's P2 block (dmawalk.c ra_send) handed on from its steps: 1 done; 0 walk it, recorded meanwhile when kh1_natgrid_far_rec is set */
+extern int kh1_natgrid_far, kh1_natgrid_far_rec;
+extern u32 kh1_natgrid_far_n[3];
+int kh1_natgrid_far_replay(const u32 *data, u32 qwc, void *ctx, void (*direct)(void *, const u32 *, u32), void (*path1)(void *, u32), u32 *cl, u32 *wl);
+void kh1_natgrid_far_code(u32 cmd, const u32 *next, u32 imm);
+void kh1_natgrid_far_mscnt(void);
+void kh1_natgrid_far_end(int clean, u32 cl, u32 wl);
 #endif
 
 #endif

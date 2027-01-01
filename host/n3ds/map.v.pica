@@ -1,0 +1,86 @@
+; The map's foggy and scrolled layers (the PS2's programs P2 and P3) from vertices that stay in the chip's memory (natdraw.h "P2 / P3
+; entries"): gpu.v.pica with its fog F and scroll worked out here, from rows the picture brings.  A vertex is the same 32 bytes; its third
+; byte after the fog's names a row of the scroll table.  From its matrix on (m = 4 x its number): mats[m..m+3] the matrix, mats[m+4] =
+; (A, B): F = A + B / w, mats[m+5+n] scroll row n (0: none), mats[m+22] a scale for its colour, used where mats[m+23].x is 1.  What lies
+; behind the eye is the chip's to cut: its F is the near side's limit.  Registers as gpu.v.pica's (mesh.v.pica says why)
+.fvec sx, sy
+.fvec uvm
+.fvec quse
+.fvec mats[84]
+.fvec dcol
+
+.constf k0(0.0, 1.0, 128.0, 0.003921568627)
+.constf k1(255.0, 0.5, 0.00390625, 0.001953125)
+.constf k2(4.0, -512.0, 0.000980392, 0.000001)
+.constf k3(1000000000.0, -1000000000.0, 8192.0, -8192.0)
+
+.out opos position
+.out ocol color
+.out otc0 texcoord0
+.out otc1 texcoord1
+
+.alias ipos v0
+.alias itc  v1
+.alias icol v2
+.alias iex  v3
+
+.entry map_main
+.proc map_main
+	mov r0, ipos
+	mov r0.w, k0.y
+	; the number has bit 7 set, always ("leave z for the clipper"); a0.y: the scroll's row from the same place
+	mov r1, iex
+	mul r1.xy, k2.xxxx, r1.yyyy
+	add r1.xy, k2.yyyy, r1.xyyy
+	add r1.y, r1.y, r1.z
+	mova a0.xy, r1.xyyy
+	dp4 r2.x, mats[a0.x], r0
+	dp4 r2.y, mats[a0.x+1], r0
+	dp4 r2.z, mats[a0.x+2], r0
+	dp4 r2.w, mats[a0.x+3], r0
+	mov r8, k3
+	mov r9, k2
+	; F = A + B / w, w from a millionth on, 0 .. 255 and whole; into the ramp's coordinate
+	max r5.x, r2.w, r9.w
+	min r5.x, r5.x, r8.x
+	rcp r5.x, r5.x
+	mov r4, mats[a0.x+4]
+	mad r5.x, r4.y, r5.x, r4.x
+	max r5.x, k0.x, r5.x
+	min r5.x, k1.x, r5.x
+	flr r5.x, r5.x
+	mov r7, k1.yyyy
+	mul r6.x, k1.z, r5.x
+	add r7.x, k1.w, r6.x
+	mov otc1, r7
+	max r2, r2, r8.yyyy
+	min r2, r2, r8.xxxx
+	sge r3.x, r2.w, k0.x
+	sge r3.y, -r2.w, k0.x
+	mul r3.x, r3.x, r3.y
+	mul r3.x, k2.w, r3.x
+	add r2.w, r2.w, r3.x
+	dp4 opos.x, sx, r2
+	dp4 opos.y, sy, r2
+	mov opos.z, -r2.z
+	mov opos.w, r2.w
+	; the colour, scaled and whole where the switch says so
+	mov r5, icol
+	mul r6, mats[a0.x+22], r5
+	flr r6, r6
+	add r6, r6, -r5
+	mul r6, mats[a0.x+23].xxxx, r6
+	add r5, r6, r5
+	mul r5, k0.wwww, r5
+	add ocol, k2.zzzz, r5
+	; the scroll's row
+	mov r6, itc
+	add r6.xy, mats[a0.y+5].xyyy, r6.xyyy
+	mov r7, k0.xxxx
+	mul r5.xy, uvm.xyyy, r6.xyyy
+	add r5.xy, uvm.zwww, r5.xyyy
+	max r5.xy, r5.xyyy, r8.wwww
+	min r7.xy, r5.xyyy, r8.zzzz
+	mov otc0, r7
+	end
+.end

@@ -1750,7 +1750,11 @@ static void prof_frame(void) {
  * each vblank once the GS side's worker is done, and every N frames a digest of what the GS side holds */
 static unsigned long gsq_check;
 static int gs_strip = 1; /* session 151: KH1_HOST_GSSTRIP */
+#ifdef KH1_N3DS /* only the digests of KH1_HOST_GSQ_CHECK read it: not there */
+static u32 gsq_mem[1];
+#else
 static u32 gsq_mem[1024 * 1024];
+#endif
 static u32 fnv(u32 h, const void *p, u32 n) {
     const u8 *b = (const u8 *)p;
     while (n--) h = (h ^ *b++) * 16777619u;
@@ -2306,10 +2310,28 @@ void kh1_host_vblank(void) {
     in_vblank = 0;
 }
 
+#ifdef KH1_N3DS
+static void w_n3ds_frame(const u32 *a, const u32 *d, u32 n) {
+    extern unsigned long kh1_n3ds_at; /* host/n3ds/render.c: the game's vblank this picture ends at */
+    (void)d; (void)n;
+    kh1_n3ds_at = a[0];
+    { /* a test, KH1_N3DS_GSLAG=ms: this side late by up to that at each picture, as a loaded console's */
+        static int lag = -1; static u32 rnd = 12345;
+        extern void kh1_n3ds_sleep_us(unsigned);
+        if (lag < 0) lag = getenv("KH1_N3DS_GSLAG") ? atoi(getenv("KH1_N3DS_GSLAG")) : 0;
+        if (lag) { rnd = rnd * 1103515245u + 12345u; kh1_n3ds_sleep_us((rnd >> 8) % (u32)(lag * 1000)); }
+    }
+    kh1_pipes_frame();
+}
+#endif
+int kh1_framedump_on; /* tools/n3ds/framedump.c sets it */
 static void vblank_one(void) {
     extern volatile u32 kh1_scene_vblanks; /* host/port/sceneskip.c: the script drivers' clock (host/ovr/scenetime.c) */
     frames++;
     kh1_scene_vblanks++;
+#ifdef KH1_N3DS
+    { extern void kh1_n3ds_frame(unsigned long); kh1_n3ds_frame(frames); } /* host/n3ds/main.c */
+#endif
     if (poslog && frames % poslog == 0) {
         const f32 *q = D_002E26A0[0] ? (const f32 *)(D_002E26A0[0] + 0x10) : 0;
         extern volatile s32 D_002BBDF0;
@@ -2354,7 +2376,13 @@ static void vblank_one(void) {
     kh1_counts_sample();
     if (kh1_host_trace >= 5) printf("kh1-host: vblank %lu\n", frames); /* gsstate.py --nodes' frames */
     if (draft_n && frames % 3000 == 0) draft_counts();
-    if (kh1_dma_vu1 && frames % 300 == 0) vu1_line();
+#ifdef KH1_N3DS /* (host/n3ds/main.c has the lines the console's log needs, and prints them on another core) */
+    static int stats = -1;
+    if (stats < 0) stats = getenv("KH1_HOST_STATS") != NULL;
+#else
+    enum { stats = 1 };
+#endif
+    if (stats && kh1_dma_vu1 && frames % 300 == 0) vu1_line();
     { /* #196: KH1_HOST_HANDDIG=1, the frame's digest of what VU1's side handed over (vu1.c vu_dig) */
         extern int kh1_vu1_handdig;
         extern u32 kh1_vu1_hand_dig, kh1_vu1_hand_n;
@@ -2364,7 +2392,7 @@ static void vblank_one(void) {
             kh1_vu1_hand_n = 0;
         }
     }
-    if (frames % 300 == 0) { /* 2026-11-09 (vu0-effects): the VU0 packet builders' calls (host/port/vu0r.c) */
+    if (stats && frames % 300 == 0) { /* 2026-11-09 (vu0-effects): the VU0 packet builders' calls (host/port/vu0r.c) */
         int kh1_vu0r_line(char *buf, int n);
         char b[1024];
         kh1_vu0r_line(b, sizeof b);
@@ -2376,7 +2404,20 @@ static void vblank_one(void) {
     }
     if (snd_to && (frames == snd_from || frames == snd_to)) snd_report();
     ops_frame();
-    if (kh1_host_trace >= 5) {
+#ifdef KH1_N3DS /* the hook draws there (host/n3ds/render.c), as host/vita/main.c's put_frame: on the queue's thread when it runs, one
+                 * frame in flight */
+    if (kh1_gsq_on) {
+        static u32 at[2];
+        kh1_gsq_wait(at[1]);
+        { extern void kh1_natvb_flush(void); kh1_natvb_flush(); }
+        { const u32 f1 = (u32)frames; kh1_gsq_put(w_n3ds_frame, &f1, 1, 0, 0); }
+        at[1] = at[0];
+        at[0] = kh1_gsq_pos();
+        kh1_gsq_flush();
+    } else if (1) {
+#else
+    if (kh1_host_trace >= 5 || kh1_framedump_on) { /* (tools/n3ds/framedump.c: the frames without trace 5's log) */
+#endif
         kh1_gsq_sync(); /* session 141: the GS side's worker done with the frame's sends (gsqueue.h) */
         kh1_pipes_frame(); /* session 124: the frame's batches */
         gxm_compared(); /* #478 */
@@ -2474,6 +2515,7 @@ static int ovl_return(siginfo_t *si, void *uc) {
 }
 #endif
 
+#ifndef KH1_N3DS /* Luma3DS shows a crash */
 static void on_crash(int sig, siginfo_t *si, void *uc) {
     void *bt[64];
     int n;
@@ -2512,6 +2554,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc) {
     backtrace_symbols_fd(bt, n, 2);
     _exit(128 + sig);
 }
+#endif
 
 /* 2026-12-02 (docs/native-rb.md, natrb-3): KH1_HOST_SENDHOOK=1, an after-send hook that only counts, as the Vita's
  * (host/vita/display.c count_send, kh1_dma_after_send_reads 0), so the host runs the Vita's gates */
@@ -2545,7 +2588,9 @@ int main(int argc, char **argv) {
         fork_pads = *c == ':' ? strdup(c + 1) : 0;
         if (!fork_pads) fork_frame = 0;
     }
+#ifndef KH1_N3DS /* host/n3ds/main.c opened the log, buffered: each write to the SD card is slow */
     setvbuf(stdout, 0, _IONBF, 0);
+#endif
 #if defined(__SSE__) || defined(__x86_64__)
     { /* 2026-12-02 (docs/black-after-scenes.md "Wonderland, 0.0.245"): KH1_HOST_FTZ=1 flushes denormals to zero, results
        * and inputs (MXCSR FTZ and DAZ), as the Vita's VFP / NEON and the EE's FPU do; KH1_HOST_FPTRAP=1 unmasks the
@@ -2564,6 +2609,7 @@ int main(int argc, char **argv) {
         if (getenv("KH1_HOST_FTZ") || getenv("KH1_HOST_FPTRAP")) printf("kh1-host: MXCSR %08x (FTZ / DAZ, traps)\n", m);
     }
 #endif
+#ifndef KH1_N3DS /* Luma3DS shows a crash */
     {
         static const int sigs[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT };
         struct sigaction sa;
@@ -2581,6 +2627,7 @@ int main(int argc, char **argv) {
         for (i = 0; i < sizeof sigs / sizeof sigs[0]; i++)
             sigaction(sigs[i], &sa, 0);
     }
+#endif
     if (cd && strcmp(cd, "go") == 0)
         kh1_host_stop_at_cdread = 0;
     kh1_snd_wanted = kh1_snd_host_init();
@@ -3028,8 +3075,11 @@ int main(int argc, char **argv) {
         }
         if (getenv("KH1_HOST_NATP1")) kh1_vu1_draw_p1 = atoi(getenv("KH1_HOST_NATP1")); /* 0.0.38: 0 P1 on the VU */
         if (getenv("KH1_HOST_NATP23CLIP")) kh1_vu1_nd23_zclip = atoi(getenv("KH1_HOST_NATP23CLIP")); /* 0.0.39 */
+        if (getenv("KH1_HOST_ONCE")) { extern int nd_once; nd_once = atoi(getenv("KH1_HOST_ONCE")); }
+        if (getenv("KH1_HOST_SHINE")) { extern int nd_shine; nd_shine = atoi(getenv("KH1_HOST_SHINE")); }
         if (getenv("KH1_HOST_NATP23FAR")) kh1_vu1_nd23_far = atoi(getenv("KH1_HOST_NATP23FAR")); /* 2026-11-12 */
         if (getenv("KH1_HOST_NATP23EYE")) kh1_vu1_nd23_eye = atoi(getenv("KH1_HOST_NATP23EYE")) ? 1 : 0; /* 2026-11-13 */
+        if (getenv("KH1_HOST_NATP23CHIP")) kh1_vu1_nd23_chip = atoi(getenv("KH1_HOST_NATP23CHIP")); /* 2026-12-29 */
         if (getenv("KH1_HOST_NATP23XY")) kh1_vu1_nd23_xy = atoi(getenv("KH1_HOST_NATP23XY")) ? 1 : 0; /* 2026-11-15 */
         if (getenv("KH1_HOST_NATP23LIFT")) { /* 2026-11-14; 2026-11-15: the size (natdraw.h KH1_NAT_FLIFT) */
             kh1_vu1_nd23_lift = atoi(getenv("KH1_HOST_NATP23LIFT")) != 0;
@@ -3040,6 +3090,7 @@ int main(int argc, char **argv) {
         if (getenv("KH1_HOST_NATP4")) kh1_vu1_draw_p4 = atoi(getenv("KH1_HOST_NATP4")); /* 2026-11-10 */
         if (getenv("KH1_HOST_NATGRID")) { extern int kh1_natgrid; kh1_natgrid = atoi(getenv("KH1_HOST_NATGRID")); } /* 0.0.30 */
         if (getenv("KH1_HOST_NATGRIDSORT")) kh1_natgrid_sort = atoi(getenv("KH1_HOST_NATGRIDSORT")); /* 0.0.44 */
+        if (getenv("KH1_HOST_NATGRIDSORT2")) { extern int kh1_natgrid_sort2; kh1_natgrid_sort2 = atoi(getenv("KH1_HOST_NATGRIDSORT2")); } /* 2026-12-29 */
         if (getenv("KH1_HOST_NATGRIDPLAN")) kh1_natgrid_plan = atoi(getenv("KH1_HOST_NATGRIDPLAN")) != 0;
         if (getenv("KH1_HOST_NATGRIDMEMO")) kh1_natgrid_memo = atoi(getenv("KH1_HOST_NATGRIDMEMO")); /* 2026-11-15 */
         if (getenv("KH1_HOST_NATJCPLAN")) kh1_cmd_jcplan = atoi(getenv("KH1_HOST_NATJCPLAN")) != 0;
@@ -3125,6 +3176,8 @@ int main(int argc, char **argv) {
                 if (getenv("KH1_HOST_NATMAPBM")) { extern int kh1_natmap_bm; kh1_natmap_bm = atoi(getenv("KH1_HOST_NATMAPBM")); }
                 if (getenv("KH1_HOST_NATMAPCALL")) { extern int kh1_dma_natmapcall; kh1_dma_natmapcall = atoi(getenv("KH1_HOST_NATMAPCALL")); }
                 if (getenv("KH1_HOST_NATFAR")) kh1_natfar = atoi(getenv("KH1_HOST_NATFAR"));
+                if (getenv("KH1_HOST_NATOBJLRU")) { extern int kh1_natobj_lru; kh1_natobj_lru = atoi(getenv("KH1_HOST_NATOBJLRU")); } /* 2026-12-30 */
+                if (getenv("KH1_HOST_NATOBJFULL")) { extern void kh1_natobj_fill(void); kh1_natobj_fill(); }
                 if (getenv("KH1_HOST_NATOBJPACK")) { extern int kh1_natobj_pack; kh1_natobj_pack = atoi(getenv("KH1_HOST_NATOBJPACK")); }
                 if (getenv("KH1_HOST_NATOBJF")) { extern int kh1_natobj_fdraw; kh1_natobj_fdraw = atoi(getenv("KH1_HOST_NATOBJF")); }
                 if (getenv("KH1_HOST_RAP3MEMO")) kh1_natmap_p3memo = atoi(getenv("KH1_HOST_RAP3MEMO"));

@@ -1,0 +1,90 @@
+; The Gummi models (the flight's worlds, ship, sky and enemies: host/port/vu1_draw.h nd_gum, natdraw.c kh1_natvbgum_learn): corners that stay, lit here.
+; A vertex is the port's 44 bytes (vertex.h KH1GpuVertLit): gpu.v.pica's 32, its colour unused, then the normal.
+; The registers are gpu.v.pica's: the same declarations in the same order.
+; mats: 0-3 the projection, 4-6 the light's directions, 7 nothing (0), 8-10 their colours (w: the light that is everywhere), 11 w the alpha,
+; from 12 on a material's colour each, then the textures' scrolls.  iex: fog F, -, the scroll's row (7: none), the material's row
+.fvec sx, sy
+.fvec uvm
+.fvec quse
+.fvec mats[84]
+.fvec dcol
+
+.constf k0(0.0, 1.0, 255.0, 0.003921568627)
+.constf k2(64.0, 0.00001, 0.000980392, 0.000001)
+.constf k3(1000000000.0, -1000000000.0, 8192.0, -8192.0)
+.constf k4(0.5, 0.00390625, 0.001953125, 0.0)
+
+.out opos position
+.out ocol color
+.out otc0 texcoord0
+.out otc1 texcoord1
+
+.alias ipos v0
+.alias itc  v1
+.alias iex  v3
+.alias inrm v4
+
+.entry lit_main
+.proc lit_main
+	mov r0, ipos
+	mov r0.w, k0.y
+	dp4 r2.x, mats[0], r0
+	dp4 r2.y, mats[1], r0
+	dp4 r2.z, mats[2], r0
+	dp4 r2.w, mats[3], r0
+	; over Q, and the limits: gpu.v.pica says why
+	mul r4.z, quse.x, itc.z
+	add r4.z, quse.y, r4.z
+	mov r8, k3
+	mov r9, k2
+	max r4.z, r4.z, r9.y
+	min r4.z, r4.z, r8.x
+	rcp r4.x, r4.z
+	mul r2, r4.xxxx, r2
+	max r2, r2, r8.yyyy
+	min r2, r2, r8.xxxx
+	sge r3.x, r2.w, k0.x
+	sge r3.y, -r2.w, k0.x
+	mul r3.x, r3.x, r3.y
+	mul r3.x, k2.w, r3.x
+	add r2.w, r2.w, r3.x
+	dp4 opos.x, sx, r2
+	dp4 opos.y, sy, r2
+	mov opos.z, -r2.z
+	mov opos.w, r2.w
+	; the light: what of each direction falls on the corner, times its colour, times the material's; whole numbers to 255, as the PS2's
+	mov r0, inrm
+	dp3 r1.x, mats[4].xyz, r0.xyz
+	dp3 r1.y, mats[5].xyz, r0.xyz
+	dp3 r1.z, mats[6].xyz, r0.xyz
+	max r1, k0.xxxx, r1
+	mov r1.w, k0.y
+	dp4 r5.x, mats[8], r1
+	dp4 r5.y, mats[9], r1
+	dp4 r5.z, mats[10], r1
+	dp4 r5.w, mats[11], r1
+	mov r6, iex
+	mova a0.xy, r6.zwww
+	mul r5, mats[a0.y], r5
+	max r5, k0.xxxx, r5
+	min r5, k0.zzzz, r5
+	flr r5, r5
+	mul r5, k0.wwww, r5
+	add ocol, k2.zzzz, r5
+	mov r7, k0.xxxx
+	mov r5, itc
+	add r5.xy, mats[a0.x].xyyy, r5.xyyy
+	mul r5.xy, r4.xxxx, r5.xyyy
+	mul r5.xy, uvm.xyyy, r5.xyyy
+	add r5.xy, uvm.zwww, r5.xyyy
+	max r5.xy, r5.xyyy, r8.wwww
+	min r7.xy, r5.xyyy, r8.zzzz
+	mov otc0, r7
+	mov r7, k4.xxxx
+	mul r6.x, quse.z, r6.x
+	add r6.x, quse.w, r6.x
+	mul r6.x, k4.y, r6.x
+	add r7.x, k4.z, r6.x
+	mov otc1, r7
+	end
+.end

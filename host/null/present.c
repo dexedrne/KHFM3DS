@@ -16,6 +16,7 @@
  * session 96 the textured sprites the exact model refuses, point-sampled (the frame copy itself: the
  * display shows what the 3D target holds), not the 3D, so on the fake disc a frame shows the clears' colours only; the
  * picture is for the real disc's run and for a renderer's bring-up to compare with.  Frames from the user's disc: never commit them.  Not part of the PS2 build. */
+#include "platform/lazy.h"
 #include "common.h"
 #include "gsregs.h"
 #include "gsmem.h"
@@ -150,7 +151,12 @@ int kh1_present_init(s32 w, s32 h, int target, const char *dir, const void *send
  * (kh1_host_frame) is the cache's frame; the counts are what a Vita renderer would upload: a fill is
  * one palette upload, a hit none, a full one drawn uncached.  KH1_HOST_SHOT turns it on, and
  * KH1_HOST_COUNTS=1 (host/null/main.c), whose report prints them at the end. */
+#ifdef KH1_N3DS /* (lazy.h) */
+static void *pal_c_lz;
+#define pal_c (*(KH1PalCache *)kh1_lazy(&pal_c_lz, sizeof(KH1PalCache)))
+#else
 static KH1PalCache pal_c;
+#endif
 static int pal_on, pal_cur = -1;
 static u32 pal_buf[256], pal_loads, pal_draws, pal_frames, pal_fills_now, pal_fills_max;
 static unsigned long pal_frame, pal_max_at;

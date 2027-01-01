@@ -235,6 +235,7 @@ u32 kh1_vu1_map_max(void); /* the most stubs one map_draw takes */
  * natdraw.h KH1_NAT_MAP_SC), and map_draw's is the map program's (F as the fog's A, B 0; map23_max stubs at most);
  * off: as before */
 void kh1_vu1_map_sc(const f32 *sc, int k, int on);
+extern int kh1_vu1_nd23_chip;
 extern u32 kh1_vu1_nd23_runs[2], kh1_vu1_nd23_back[2][2];
 /* 0.0.39: P2 / P3 batches past the near plane clipped natively (config natp23clip=, host KH1_HOST_NATP23CLIP): the
  * switch, and by program the batches clipped and the triangles they gave */

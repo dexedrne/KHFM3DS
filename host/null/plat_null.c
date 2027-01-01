@@ -62,11 +62,14 @@ int PlatCdSearchFile(void *fp, const char *name) {
     if (kh1_host_trace) printf("kh1-host: PlatCdSearchFile %s: lsn %u, %u bytes\n", name, f[0], f[1]);
     return 1;
 }
-#ifdef KH1_VITA
+#if defined(KH1_VITA) || defined(KH1_N3DS)
+#define CD_ASYNC
+#endif
+#ifdef CD_ASYNC
 static volatile int cd_busy, cd_err; /* (cdasync, PlatCdRead below) */
 #endif
 int PlatCdDiskReady(int mode) {
-#ifdef KH1_VITA
+#ifdef CD_ASYNC
     if (cd_busy) return 6; /* SCECdNotReady: a read is going (cdasync) */
 #endif
     return 2; /* SCECdComplete: the disc is ready */
@@ -100,6 +103,9 @@ static int cd_thread(SceSize args, void *argp) {
         if (sceKernelWaitSema(cd_req, 1, 0) < 0) return 0;
         ok = kh1_cd_image_read(cd_lsn, cd_n, cd_buf);
         if (!ok) printf("kh1-host: PlatCdRead lsn %u, %u sectors: past the end of the image\n", cd_lsn, cd_n);
+#ifdef KH1_N3DS /* a test card can hold a part of the disc (host/n3ds/main.c) */
+        if (!ok) { extern void kh1_n3ds_disc_end(void); kh1_n3ds_disc_end(); }
+#endif
         cd_err = !ok;
         __sync_synchronize(); /* the sectors in memory before the game sees the read done */
         cd_busy = 0;
@@ -127,6 +133,33 @@ static int cd_async_start(void) {
     }
     return 1;
 }
+#elif defined(KH1_N3DS)
+/* 2026-12-30: the same on the New 3DS (host/n3ds/disc.c: the thread) */
+int kh1_cd_async = 1;
+u32 kh1_cd_async_reads, kh1_cd_async_polls, kh1_cd_async_refused;
+static u32 cd_lsn, cd_n;
+static void *cd_buf;
+int kh1_n3ds_cd_go(void (*f)(void));
+void kh1_n3ds_cd_rest(void);
+void kh1_n3ds_disc_end(void);
+unsigned long kh1_n3ds_cd_reader(void);
+_Bool kh1_n3ds_cd_ended(unsigned long reader); /* host/n3ds/disc.c: false, another was sent for the same since */
+static void cd_job(void) {
+    const unsigned long me = kh1_n3ds_cd_reader();
+    int ok = kh1_cd_image_read(cd_lsn, cd_n, cd_buf);
+    if (!kh1_n3ds_cd_ended(me)) return;
+    if (!ok) {
+        printf("kh1-host: PlatCdRead lsn %u, %u sectors: past the end of the image\n", cd_lsn, cd_n);
+        kh1_n3ds_disc_end();
+    }
+    kh1_host_cd_reads++; /* (as it ends too: what trusts the game's memory to lie still counts from here, a slow card's read ends long after it began) */
+    cd_err = !ok;
+    __sync_synchronize();
+    cd_busy = 0;
+}
+#define sceKernelDelayThread(us) kh1_n3ds_cd_rest()
+#endif
+#ifdef CD_ASYNC
 int PlatCdSync(int mode) {
     if (!cd_busy) return 0;
     if (mode) {
@@ -140,7 +173,7 @@ int PlatCdSync(int mode) {
 int PlatCdSync(int mode) { return 0; }
 #endif
 int PlatCdRead(unsigned int lsn, unsigned int sectors, void *buf, void *mode) {
-#ifdef KH1_VITA
+#ifdef CD_ASYNC
     /* libcdvd's answer while the drive is busy: not started (the loader waits and asks again).  The drive is claimed
      * here, atomically, before anything else: discfile.c and cdqueue.c may ask from two game threads, and a plain
      * check let both through while one waited in kh1_walk_sync, the second overwriting the first's lsn and buffer */
@@ -150,6 +183,22 @@ int PlatCdRead(unsigned int lsn, unsigned int sectors, void *buf, void *mode) {
     }
 #endif
     kh1_walk_sync(KH1_WALK_SYNC_CD); /* 0.0.19: no walk still reads what the read may overwrite */
+#ifdef KH1_N3DS
+    if (sectors && kh1_cd_image_is_open()) {
+        cd_lsn = lsn;
+        cd_n = sectors;
+        cd_buf = buf;
+        cd_err = 0;
+        __sync_synchronize();
+        if (kh1_n3ds_cd_go(cd_job)) {
+            if (kh1_host_trace) printf("kh1-host: PlatCdRead lsn %u, %u sectors, frame %lu\n", lsn, sectors, kh1_host_frame());
+            kh1_host_cd_reads++;
+            kh1_host_cd_sectors += sectors;
+            kh1_cd_async_reads++;
+            return 1;
+        }
+    }
+#endif
 #ifdef KH1_VITA
     if (kh1_cd_async && sectors && kh1_cd_image_is_open() && cd_async_start()) {
         if (kh1_host_trace) printf("kh1-host: PlatCdRead lsn %u, %u sectors, frame %lu (on the read thread)\n", lsn, sectors, kh1_host_frame());
@@ -171,17 +220,20 @@ int PlatCdRead(unsigned int lsn, unsigned int sectors, void *buf, void *mode) {
         kh1_host_cd_reads++;
         kh1_host_cd_sectors += sectors;
         ok = kh1_cd_image_read(lsn, sectors, buf);
-#ifdef KH1_VITA
+#ifdef CD_ASYNC
         cd_err = 0;  /* (not an earlier read's on the read thread: PlatCdGetError would ask again for ever) */
         cd_busy = 0; /* (the claim: read on this thread) */
 #endif
         if (!ok) {
             printf("kh1-host: PlatCdRead lsn %u, %u sectors: past the end of the image\n", lsn, sectors);
+#ifdef KH1_N3DS
+            { extern void kh1_n3ds_disc_end(void); kh1_n3ds_disc_end(); }
+#endif
             return 0;
         }
         return 1;
     }
-#ifdef KH1_VITA
+#ifdef CD_ASYNC
     cd_busy = 0;
 #endif
     if (kh1_host_stop_at_cdread) {
@@ -191,7 +243,7 @@ int PlatCdRead(unsigned int lsn, unsigned int sectors, void *buf, void *mode) {
     return 0;
 }
 int PlatCdSeek(unsigned int lsn) { return 0; }
-#ifdef KH1_VITA
+#ifdef CD_ASYNC
 int PlatCdGetError(void) { return !cd_busy && cd_err; }
 #else
 int PlatCdGetError(void) { return 0; }

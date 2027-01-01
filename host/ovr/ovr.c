@@ -64,6 +64,7 @@ void kh1_ovr_env(void) {
     }
     atexit(cs_report);
 }
+#ifndef kh1_ovr_cap_on /* (a plain 0 on the consoles: capture.h) */
 /* the first cap_n calls, then 1 in 16 until 4 cap_n are kept */
 int kh1_ovr_cap_on(int id) {
     u32 s;
@@ -72,6 +73,7 @@ int kh1_ovr_cap_on(int id) {
     if (cap_kept[id] >= 4 * cap_n) return 0;
     return s < cap_n || (s & 15) == 0;
 }
+#endif
 void kh1_ovr_cap_put(int id, const void *rec, u32 n) {
     if (!cap_f[id]) {
         char path[600];

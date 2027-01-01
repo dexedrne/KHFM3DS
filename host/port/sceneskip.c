@@ -554,6 +554,42 @@ static void skip_event_sounds(void) {
            "%d voice clips\n", f, n, n ? ":" : "", ses, clips);
 }
 
+/* A scene that is played waits at library 409 as well, for its last sound; on a console the Dive's last one never went on (2026-12-29: Sora's eye,
+ * its music playing), though the longest sound of its bank is 14.9 s; the longest of those measured holds its slot for 18 (docs/skip-run-stalls.md).
+ * After 25 s, by the sound's own clock (its ticks, 240 a second: a picture's time is not a sound's), the wait is over: what still sounds is named
+ * in the log and stopped, by the game's own calls, and the game's test passes at the script's next step.  After 8 s when neither a sound of the
+ * scene's bank nor a voice is on: then it waits for a character's sound that never began (objse.c holds one back while the count of transfers is
+ * not 0: that count, not 0 after 8 s, is wrong, and is put right) or for a count of its own */
+#define SND_WAIT_MOST (25 * 240)
+#define SND_WAIT_NONE (8 * 240)
+extern u32 kh1_snd_ticks __attribute__((weak)); /* snd.c: the driver's ticks */
+void func_00157668(void) __attribute__((weak)); /* objse.c: stop the 4 object sounds */
+static void play_event_sounds(void) {
+    static unsigned long since, last, sent;
+    static u32 from;
+    unsigned long f = kh1_host_frame();
+    char ses[640];
+    int i, n;
+    if ((D_0037A378 & 1) || !&kh1_snd_ticks) return;
+    if (!last || f < last || f - last > 30) since = f, from = kh1_snd_ticks, sent = 0; /* (asked once a step: a new wait) */
+    last = f;
+    if (kh1_snd_ticks - from < SND_WAIT_NONE || (sent && f - sent < 30) || !D_0063D640 || !func_0011c850 || !func_001ed6b0) return;
+    if (kh1_snd_ticks - from < SND_WAIT_MOST && (se_list(ses, sizeof ses, SND_EVENT_BANK) || voice_playing())) return;
+    if (!sent) {
+        printf("kh1-scene: frame %lu: the scene has waited %lu frames (%u s) for its sounds to end: they are stopped\n", f, f - since, (unsigned)(kh1_snd_ticks - from) / 240);
+        snd_dump();
+    }
+    sent = f;
+    n = se_list(ses, sizeof ses, SND_EVENT_BANK);
+    if (n) func_0011c850(SND_EVENT_BANK, -1, -1);
+    if (&func_00157668) func_00157668();
+    if (*(volatile s32 *)(D_0063D640 + SND_PENDING) != 0) *(volatile s32 *)(D_0063D640 + SND_PENDING) = 0;
+    for (i = 0; i < 4; i++) {
+        const u8 *p = D_0063D640 + SND_STREAMS + i * SND_STREAM_SIZE;
+        if ((s8)p[4] && (p[0] & 0x7f) == 1) func_001ed6b0(*(const s32 *)(p + 0x10));
+    }
+}
+
 /* The questions (issue 536, docs/skip-run-windows.md "A skip that passed a question"): a script asks with library 88
  * (msgwin.c's func_001cac98), which looks for the open window of a template, puts the choices in it and sets
  * D_00389C90.f3070 bit 32; library 89 waits for that bit and func_001cac60 writes the answer (1, 2, ...) to the script's
@@ -703,7 +739,44 @@ static void choice_asked(const VmRec *vm) {
            (int)vm->stk[32], (int)vm->stk[vm->sp], window_of(tpl) < 0 ? ": NO WINDOW, passed with no answer" : "");
 }
 
+/* A scene that stands still (2026-12-29: on a console the Dive's last one stayed on Sora's eye, the game drawing and its music playing): an
+ * event's VMs that have been at the same instruction for 10 s, idle ones aside, are named in the log with what they wait for, the windows and the
+ * sounds; again after 30 s and 90 s, then no more until something moves */
+#define SCENE_STILL 600
+static void scene_watch(void) {
+    static struct { const s8 *code; s32 pc, sp; unsigned long since; } at[2][64];
+    static unsigned long next;
+    static int said, was;
+    unsigned long f = kh1_host_frame(), oldest = f;
+    const int ev = (D_0037A378 & 2) != 0, log = kh1_scene_log;
+    s32 j, i, n;
+    if (!ev) { was = 0; return; }
+    if (!was) { memset(at, 0, sizeof at); next = f + SCENE_STILL; said = 0; was = 1; }
+    for (j = 0; j < 2; j++) {
+        VmRec *v = j ? second_vms(&n) : room_vms(&n);
+        for (i = 0; i < n && i < 64; i++, v++) {
+            if (!v->code || ((const u8 *)v->code)[v->pc * 4 + 3] == 9) { at[j][i].code = 0; continue; }
+            if (at[j][i].code != v->code || at[j][i].pc != v->pc || at[j][i].sp != v->sp) {
+                at[j][i].code = v->code; at[j][i].pc = v->pc; at[j][i].sp = v->sp; at[j][i].since = f;
+            } else if (at[j][i].since < oldest) oldest = at[j][i].since;
+        }
+    }
+    if (f - oldest < SCENE_STILL) { if (said) { printf("kh1-scene: frame %lu: the scene goes on\n", f); said = 0; } next = 0; return; }
+    if (f < next || said >= 3) return;
+    next = f + (said ? 3600 : 1200);
+    said++;
+    printf("kh1-scene: frame %lu: the scene has stood still for %lu frames: event bits %x, waiting bits %08x %08x\n", f, f - oldest, (unsigned)D_0037A378,
+           (unsigned)(*(u64 *)(D_00389C90 + 0x3070) >> 32), (unsigned)*(u64 *)(D_00389C90 + 0x3070));
+    kh1_scene_log = 2;
+    vm_dump("room", room_vms(&n), *(s32 *)(D_00389C90 + 0x3034) == 0 ? D_0039A570 : D_003A7980);
+    vm_dump("second", second_vms(&n), *(s32 *)(D_00389C90 + 0x3038) == 0 ? D_003B4D90 : D_003C21A0);
+    win_dump("the scene stands still");
+    snd_dump();
+    kh1_scene_log = log;
+}
+
 /* scenelog=1: the player's answer to it (1 the first choice) */
+void kh1_scene_watch(void) { scene_watch(); } /* (a live pad's: host/n3ds/pad.c) */
 static void choice_log(void) {
     static int was;
     int now = (int)((*(u64 *)(D_00389C90 + 0x3070) >> 32) & 1);
@@ -712,12 +785,89 @@ static void choice_log(void) {
     was = now;
 }
 
+/* A scene may wait for a track to have begun (library 505, event/sound.c func_001e8b50: the driver's RPC 0x30), one that library 504 asked for
+ * when the track before it comes to an even bar.  On a console the Dive's last scene waited for it for ever (2026-12-29, two builds: Sora's eye).
+ * After 12 s of the sound's own clock (8 bars of the slowest of those four tracks) with the track still not on, the log names both tracks'
+ * states and the port does what the driver does there: stops the one, starts the other */
+#define MUSIC_WAIT (14 * 240)
+extern int kh1_snd_music_state(int i) __attribute__((weak));
+extern void kh1_snd_music_print(const char *what) __attribute__((weak));
+s32 func_001ed520(s32), func_001ed4b8(s32, s32, s32, s32, s32, s32);
+static int music_wait(const VmRec *vm) { /* 1: waited long enough, the scene goes on */
+    static unsigned long last;
+    static u32 from, sent;
+    static int slot, tries;
+    unsigned long f = kh1_host_frame();
+    int s = vm->sp >= 0 && vm->sp < 33 ? (int)vm->stk[vm->sp] - 1 : -1;
+    if (!&kh1_snd_ticks || !&kh1_snd_music_state || (s != 0 && s != 1)) return 0;
+    if (!last || f < last || f - last > 30 || s != slot) from = kh1_snd_ticks, sent = 0, tries = 0;
+    last = f;
+    slot = s;
+    if (kh1_snd_ticks - from >= 20 * 240) { /* (on or not: the answer never came) */
+        kh1_snd_music_print("a scene has waited 20 s for a track; it goes on");
+        last = 0;
+        return 1;
+    }
+    if (kh1_snd_ticks - from < MUSIC_WAIT || (sent && kh1_snd_ticks - sent < 240) || tries >= 5 || kh1_snd_music_state(s) != 0) return 0;
+    sent = kh1_snd_ticks;
+    tries++;
+    kh1_snd_music_print("a scene waits for a track that has not begun; it is started");
+    func_001ed520(s ^ 1);
+    func_001ed4b8(s, 0x3000, 0x3000, 0, 0, 0);
+    return 0;
+}
+
+#define VM_LIB_MUSICON 505   /* func_001e8b50: wait until the track of a slot (1, 2) is on */
 #define VM_LIB_NAMEENTRY 392 /* func_001d6600: func_0024d418, the name entry (the raft's, Destiny Islands) */
 #define VM_LIB_SNDEND 409    /* func_001e9048: wait for the end of the event's sounds, then release their bank */
+unsigned long kh1_scene_signal; /* a test's (KH1_N3DS_BOSSDEAD=vblank): from there a script that asks who has fallen (libraries 355, 356) hears 100 and 2 once,
+                                * what the Dive's last fight waits for: its ending without the fight */
+/* KH1_N3DS_LIBLOG=1, a test's: each different question a script asks of the library in a room, once: "K(the stack's last three) = its new top".  Which of the
+ * story's flags decide whether a scene begins */
+static s32 lib_asked(VmRec *vm, s32 k);
+s32 kh1_test_point[24][2];
+int kh1_test_npoint;
+static s32 test_point_room;
 static s32 lib_call(VmRec *vm, s32 k) {
+    extern char *getenv(const char *);
+    extern s32 D_002BC128, D_002BC130;
+    static int on = -1;
+    static s32 seen[768][4], room = -1;
+    static int n;
+    s32 a[3], r;
+    int i, sp = vm->sp;
+    if (on < 0) on = (getenv("KH1_N3DS_LIBLOG") != 0) | (getenv("KH1_N3DS_TOPOINTS") != 0) << 1;
+    if (!on) return lib_asked(vm, k);
+    if (on & 2) { /* KH1_N3DS_TOPOINTS=1: the places a script measures his distance to (419: x, z, his x, his z), for main.c to take him there */
+        if (test_point_room != D_002BC128 * 100 + D_002BC130) { test_point_room = D_002BC128 * 100 + D_002BC130; kh1_test_npoint = 0; }
+        if (k == 419 && sp >= 3 && sp < 33) {
+            const s32 x = (s32)vm->stk[sp - 3], z = (s32)vm->stk[sp - 2];
+            for (i = 0; i < kh1_test_npoint && !(kh1_test_point[i][0] == x && kh1_test_point[i][1] == z); i++) ;
+            if (i == kh1_test_npoint && i < 24) { kh1_test_point[i][0] = x; kh1_test_point[i][1] = z; kh1_test_npoint++; printf("kh1-test: frame %lu: the script of room %d measures to %d %d\n", kh1_host_frame(), (int)test_point_room, (int)x, (int)z); }
+        }
+        if (!(on & 1)) return lib_asked(vm, k);
+    }
+    if (room != D_002BC128 * 100 + D_002BC130) { room = D_002BC128 * 100 + D_002BC130; n = 0; }
+    for (i = 0; i < 3; i++) a[i] = sp - i >= 0 && sp - i < 33 ? (s32)vm->stk[sp - i] : -999999;
+    r = lib_asked(vm, k);
+    for (i = 0; i < n && !(seen[i][0] == k && seen[i][1] == a[0] && seen[i][2] == a[1]); i++) ;
+    if (i == n && n < 768) {
+        seen[n][0] = k; seen[n][1] = a[0]; seen[n][2] = a[1]; n++;
+        printf("kh1-lib: %lu room %d vm %d pc %d: %d(%d %d %d) = %d [%d]\n", kh1_host_frame(), (int)room, (int)vm->x0, (int)vm->pc, (int)k, (int)a[2], (int)a[1], (int)a[0], vm->sp >= 0 && vm->sp < 33 ? (int)vm->stk[vm->sp] : 0, (int)r);
+    }
+    return r;
+}
+static s32 lib_asked(VmRec *vm, s32 k) {
+    if (kh1_scene_signal && kh1_host_frame() >= kh1_scene_signal && (k == 355 || k == 356)) {
+        s32 r = func_001dcad0(vm, k);
+        if (vm->sp >= 0 && vm->sp < 33) vm->stk[vm->sp] = k == 355 ? 100 : 2;
+        if (k == 356) { printf("kh1-scene: frame %lu: a test: the boss counts as beaten\n", kh1_host_frame()); kh1_scene_signal = 0; }
+        return r;
+    }
     if (question(vm, k) == 4) return 4;
     if (k == VM_LIB_CHOICE) choice_asked(vm);
-    if (k == VM_LIB_SNDEND) skip_event_sounds();
+    if (k == VM_LIB_MUSICON && music_wait(vm)) { vm->sp--; return 2; }
+    if (k == VM_LIB_SNDEND) { skip_event_sounds(); play_event_sounds(); }
     if (k == VM_LIB_NAMEENTRY) { /* skipguard: the name is the player's */
         naming = 1;
         if (kh1_skip_guard && (D_0037A378 & 1)) skip_lift("the name entry (script library 392)");
@@ -812,6 +962,11 @@ volatile int kh1_scene_pause_ask; /* 1 movie, 2 event: the port opens its pause 
 static int skip_asked;            /* the pause menu chose "skip": done at the next pad read */
 extern int kh1_movie_skippable(void); /* movie.c: a script movie START could skip */
 
+int kh1_skip_running(void) { return armed && (D_0037A378 & 1); }
+int kh1_scene_can_skip(void) {
+    if (kh1_skip_guard && (naming_open() || question_coming())) return 0;
+    return (D_0037A378 & 2) && !(D_0037A378 & (1 | 8)) && D_002BBDE0 == 3 && !D_002C1308 && !D_002C130C && !D_004D9330 && !((*(u64 *)(D_00389C90 + 0x3070) >> 32) & 1);
+} /* (the New 3DS's scene pause: src/game/pause.c) */
 void kh1_sceneskip_choose(int skip) {
     printf("kh1-skip: frame %lu: the pause menu: %s\n", kh1_host_frame(), skip ? "skip the scene" : "continue");
     kh1_scene_pause_ask = 0;
@@ -848,6 +1003,7 @@ void kh1_sceneskip_pad_live(u8 *data, int live) {
     if (armed && (D_0037A378 & 1)) skip_voices(0);
     choice_log();
     win_watch();
+    scene_watch();
     if (on || kh1_scene_log) { /* the log's trace of the events START could skip */
         static int was;
         int ev = (D_0037A378 & 2) != 0;

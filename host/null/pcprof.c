@@ -13,6 +13,7 @@
  * which functions to look at, then timed on the Vita (host/port/override.c's ovprof). */
 #if defined(__linux__)
 #define _GNU_SOURCE
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +31,8 @@ static unsigned *pp_buf;
 static volatile unsigned pp_n;
 static volatile unsigned long pp_frame;
 static timer_t pp_timer;
+static int pp_gs;
+extern unsigned kh1_gsq_cur_fn;
 static int pp_state; /* 0 unread, 1 waiting, 2 running, 3 done / off */
 
 static void pp_sig(int sig, siginfo_t *si, void *ctx) {
@@ -52,7 +55,7 @@ static void pp_sig(int sig, siginfo_t *si, void *ctx) {
     if (pp_n < PCPROF_MAX) {
         pp_buf[3 * pp_n] = pc;
         pp_buf[3 * pp_n + 1] = lr;
-        pp_buf[3 * pp_n + 2] = (unsigned)pp_frame;
+        pp_buf[3 * pp_n + 2] = pp_gs ? kh1_gsq_cur_fn : (unsigned)pp_frame; /* (the graphics thread: the queued step it carries out) */
         pp_n++;
     }
 }
@@ -74,7 +77,35 @@ static void pp_segv(int sig, siginfo_t *si, void *ctx) {
     _exit(139);
 }
 
+static void pp_at(unsigned long frame);
 void kh1_pcprof_frame(unsigned long frame) {
+    if (!getenv("KH1_HOST_PCPROF_GS")) pp_at(frame);
+    else { /* (qemu's user mode sends the timer's signal to any thread that takes it: not this one) */
+        static int off;
+        sigset_t s;
+        if (off) return;
+        off = 1;
+        { extern int kh1_pcprof_worker; kh1_pcprof_worker = 1; }
+        sigemptyset(&s);
+        sigaddset(&s, SIGPROF);
+        pthread_sigmask(SIG_BLOCK, &s, 0);
+    }
+}
+/* KH1_HOST_PCPROF_GS=1: the thread that draws is sampled instead (tools/n3ds/framedump.c calls this in its frame hook) */
+void kh1_pcprof_gs(unsigned long frame) {
+    if (getenv("KH1_HOST_PCPROF_GS")) pp_at(frame);
+    if (getenv("KH1_HOST_PCPROF_GS")) {
+        static int on;
+        sigset_t s;
+        if (on) return;
+        on = 1;
+        sigemptyset(&s);
+        sigaddset(&s, SIGPROF);
+        pthread_sigmask(SIG_UNBLOCK, &s, 0);
+        pp_gs = 1;
+    }
+}
+static void pp_at(unsigned long frame) {
     pp_frame = frame;
     if (pp_state == 0 && getenv("KH1_HOST_SEGVPC")) {
         struct sigaction sa;
@@ -138,4 +169,5 @@ void kh1_pcprof_frame(unsigned long frame) {
 }
 #else
 void kh1_pcprof_frame(unsigned long frame) { (void)frame; }
+void kh1_pcprof_gs(unsigned long frame) { (void)frame; }
 #endif

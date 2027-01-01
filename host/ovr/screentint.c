@@ -43,6 +43,7 @@ s32 func_0010a378(void);
 extern u8 D_00F20000[];
 extern s32 D_003DACD0;     /* the alpha's step a picture */
 extern u64 D_003DB028;     /* the sprite's RGBAQ */
+extern u8 D_003DB050[];    /* the filter's packet as the game sends it */
 extern u64 D_003DAF70[28]; /* the packet it is in (D_003DB050's data) */
 
 /* host/port/cmdbuf.c */
@@ -134,6 +135,18 @@ s32 func_001e15a0(void) {
             D_003DACC0.d = d;
             D_003DB028 = (u64)((s64)D_003DACC0.a | (s64)D_003DACC0.b << 8 | (s64)D_003DACC0.c << 16 | (s64)d << 24) |
                          0x100000000ULL;
+#ifdef KH1_N3DS
+            /* 2026-12-31: this chip cannot read the picture it draws into.  So the grey picture goes to the Z area every time (the marked sprite, sprite(1)), where the
+             * game's own way loads it, and the game's own sprite draws it from there over the picture in the filter's colour.  No picture comes back to the
+             * processor: that was a tenth of a second each, in the scenes before the ending (ew32, ew33) and in Hollow Bastion's pc13 */
+            sprite(1);
+            func_001e05a8(D_003DB050);
+            grey = fade && !before(func_00109d98, func_00109e20);
+            if (grey) kh1_tint_stat[T_FADE]++;
+            stale = !queued(func_00109d98);
+            kh1_tint_stat[T_GPU]++;
+            return 0;
+#endif
             if (fade && !before(func_00109d98, func_00109e20)) { /* (else, in its first picture, it loads that capture) */
                 sprite(1);
                 grey = 1;

@@ -25,11 +25,42 @@ extern s32 D_002BD250[0x800];
 extern s32 D_002C12C4;
 void kh1c_func_00115940(s32 id);
 
+#if !defined(OVR_NEON) && defined(KH1_N3DS)
+/* 2026-12-31: the same two answers by whole numbers.  A comparison of two of the VFP's numbers stops the processor until its flags have come over, and here
+ * were eighteen to twenty-four sums whose sign was fetched one by one, a triangle: 2 to 3 % of the game's core.  A number's bits, those of one below 0
+ * turned round, are in the numbers' own order (-0 just under +0, as the sign of a difference has it); the box's four lanes are one number (mapcoll.c
+ * func_001158a8).  KH1_HOST_AABBCHECK=1: both ways, the differences counted */
+static __inline__ s32 in_order(const f32 *p) { const s32 i = *(const s32 *)(const void *)p; return i ^ (i >> 31 & 0x7FFFFFFF); }
+static __inline__ s32 aabb_keep_i(const f32 *a, const f32 *b, const f32 *c, const f32 *d) { /* d: a or the fourth */
+    s32 k;
+    for (k = 0; k < 3; k++) {
+        const s32 m = in_order(&D_002C1260.mx[k][0]), n = in_order(&D_002C1260.mn[k][0]), x = in_order(a + k), y = in_order(b + k), z = in_order(c + k), w = in_order(d + k);
+        if (x > m ? y > m && z > m && w > m : x < n && y < n && z < n && w < n) return 0;
+    }
+    return 1;
+}
+u32 kh1_aabb_n[2];
+#endif
 static void aabb(s32 id) {
     OvrTri *t = &D_002A6238[id];
     const u16 *q = (const u16 *)t->v;
     s32 quad = t->v[3] != -1 && t->v[3] != -2;
     const OvrVtx *v = D_002A624C;
+#if !defined(OVR_NEON) && defined(KH1_N3DS)
+    static s32 check = -1;
+    const s32 keep = aabb_keep_i(v[q[0]].x, v[q[1]].x, v[q[2]].x, quad ? v[q[3]].x : v[q[0]].x);
+    if (check) {
+        extern char *getenv(const char *); extern int printf(const char *, ...);
+        if (check < 0) check = getenv("KH1_HOST_AABBCHECK") != 0;
+        if (check) {
+            kh1_aabb_n[0]++;
+            kh1_aabb_n[1] += keep != ovr_aabb_keep(v[q[0]].x, v[q[1]].x, v[q[2]].x, quad ? v[q[3]].x : v[q[0]].x, quad, (const f32 (*)[4])D_002C1260.mn, (const f32 (*)[4])D_002C1260.mx);
+            if (kh1_aabb_n[0] % 200000 == 0) printf("kh1-aabb: %u triangles asked both ways, %u differ\n", kh1_aabb_n[0], kh1_aabb_n[1]);
+        }
+    }
+    if (keep) D_002BD250[D_002C12C4++] = id;
+    return;
+#endif
     if (ovr_aabb_keep(v[q[0]].x, v[q[1]].x, v[q[2]].x, quad ? v[q[3]].x : v[q[0]].x, quad,
                       (const f32 (*)[4])D_002C1260.mn, (const f32 (*)[4])D_002C1260.mx))
         D_002BD250[D_002C12C4++] = id;

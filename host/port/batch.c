@@ -44,6 +44,7 @@ static int plain(KH1Batcher *b, const KH1BatchKey *kp, u32 nv, u32 src) {
     /* session 129: a DATE primitive is a batch of its own: its set-up marks the pixels before any of the batch
      * draws, so primitives that overlap would see the marks from before the others wrote (atest.h) */
     if (!b->open || b->broken || k.setup || memcmp(&k, &b->cur, sizeof k)) {
+#ifndef KH1_N3DS /* (2026-12-31: what opened it, counts nobody reads there: the pipes lie at no word, so memcmp took their 102 bytes one by one, a batch) */
         const KH1BatchKey *c = &b->cur;
         if (!b->open || k.rt != c->rt || k.psm != c->psm || k.depth != c->depth || k.fbp != c->fbp || k.fbw != c->fbw)
             f->passes++;
@@ -57,6 +58,7 @@ static int plain(KH1Batcher *b, const KH1BatchKey *kp, u32 nv, u32 src) {
             if (k.sx0 != c->sx0 || k.sy0 != c->sy0 || k.sx1 != c->sx1 || k.sy1 != c->sy1) f->scissors++;
             if (b->broken) f->breaks++;
         }
+#endif
         b->cur = k;
         b->open = 1;
         f->batches++;
@@ -127,6 +129,17 @@ static void absorb(KH1Batcher *b, u32 nv) {
     b->gstate = KH1_GRP_DONE;
 }
 
+/* 2026-12-30 (KH1_N3DS): a group under a scissor that reaches its target's right edge has no next column: target.c clips a
+ * scissor to the target, and a target's width is its FRAME's (but the slot capture's, wide 2, which hangs on XYOFFSET too),
+ * so no later primitive of that target starts at ux1 and has a width.  Such a group is never repeated: only its first
+ * primitive is kept (its rows are the group's), the others just join.  Each of the first 32 was a KB of state copied, after
+ * every CLUT load and upload again (KH1_BEV_REC, grp[]) */
+#ifdef KH1_N3DS
+#define LAST_COLUMN(p, k) ((p)->wide != 2 && (k)->sx1 >= (s32)(p)->w)
+#else
+#define LAST_COLUMN(p, k) 0
+#endif
+
 /* 2026-11-14 (cmdbuf.c keymemo): kh1_batch_prim_sig with d / p's key given (kh1_batch_key's, computed once a state) */
 int kh1_batch_prim_key(KH1Batcher *b, const KH1DrawState *d, const KH1RenderPass *p, const KH1BatchKey *kp, u32 nv, u32 sig) {
     int opened;
@@ -155,10 +168,10 @@ int kh1_batch_prim_key(KH1Batcher *b, const KH1DrawState *d, const KH1RenderPass
         b->ngrp = 0;
         b->ux0 = kp->sx0;
         b->ux1 = kp->sx1;
-        b->gfull = !opened; /* a group shares no batch with what came before it (its batches get widened) */
+        b->gfull = !opened || LAST_COLUMN(p, kp); /* a group shares no batch with what came before it (its batches get widened) */
         ev(b, KH1_BEV_GROUP, kp, !b->gfull);
     }
-    if (b->ngrp < KH1_BATCH_GROUP && !feedback(d, p)) {
+    if (b->ngrp < KH1_BATCH_GROUP && !(b->ngrp && LAST_COLUMN(p, kp)) && !feedback(d, p)) {
         b->grp[b->ngrp].k = *kp;
         b->grp[b->ngrp].nv = nv;
         b->grp[b->ngrp].sig = sig;
@@ -188,7 +201,7 @@ int kh1_batch_prim_key_sig(KH1Batcher *b,const KH1DrawState *d,const KH1RenderPa
  * same scissor and rows; nothing else in kh1_batch_prim_sig would happen.  The cheap fields first */
 int kh1_batch_steady_key(const KH1Batcher *b, const KH1DrawState *d, const KH1RenderPass *p, const KH1BatchKey *k) {
     if (!d->n || !b->open || b->broken || b->gstate != KH1_GRP_RECORD || !b->gfull || !b->ngrp) return 0;
-    if (b->ngrp < KH1_BATCH_GROUP && !feedback(d, p)) return 0;
+    if (b->ngrp < KH1_BATCH_GROUP && !LAST_COLUMN(p, k) && !feedback(d, p)) return 0;
     if (k->setup || memcmp(k, &b->cur, sizeof *k)) return 0;
     return k->sx0 == b->ux0 && k->sx1 == b->ux1 && k->sy0 == b->grp[0].k.sy0 && k->sy1 == b->grp[0].k.sy1;
 }
@@ -222,6 +235,17 @@ static void group_end(KH1Batcher *b) {
 void kh1_batch_break(KH1Batcher *b) {
     group_end(b);
     if (b->open) b->broken = 1;
+}
+
+/* (batch.h) b->cur is left as it was: broken, it is not compared before the next batch has written it */
+void kh1_batch_alone(KH1Batcher *b, const KH1DrawState *d, u32 nv) {
+    KH1BatchCount *f = &b->frame;
+    if (b->open) f->breaks++;
+    b->open = b->broken = 1;
+    f->batches++;
+    f->draws += d->n + 2u * d->setup;
+    f->prims++;
+    f->verts += nv;
 }
 
 void kh1_batch_frame(KH1Batcher *b) {

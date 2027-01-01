@@ -1,0 +1,50 @@
+; one matrix (the first), z left for the clipper, a corner's own colour and fog: the map
+; One of the short programs (2026-12-29): the chip runs a program for every corner named, three a triangle, on four units at once, so its length is what a
+; triangle costs (chip test: 14.6 cycles a corner with gpu.v.pica's 60 steps).  This one is for shapes that were looked through first (gpu.c known_of:
+; Q is 1, every place, matrix and coordinate far within the chip's numbers, one kind of matrix number), so it leaves out what the long ones do for the rest;
+; what it writes is the same
+.fvec sx, sy
+.fvec uvm
+.fvec quse
+.fvec mats[84]
+.fvec dcol
+.fvec now0, now1       ; the draw's own colour and fog, as ocol and otc1 take them
+
+.constf f0(0.0, 1.0, 4.0, 0.003921568627)
+.constf f1(0.00390625, 0.0, 0.0, 0.0)
+.constf f2(0.001953125, 0.5, 0.5, 0.5)
+.constf f3(0.000980392, 0.000001, 255.0, 0.0)
+
+.out opos position
+.out ocol color
+.out otc0 texcoord0
+.out otc1 texcoord1
+
+.alias ipos v0
+.alias itc  v1
+.alias icol v2
+.alias iex  v3
+
+.entry fastv_main
+.proc fastv_main
+	mov r0, ipos
+	mov r0.w, f0.yyyy
+	dp4 opos.x, mats[0], r0
+	dp4 opos.y, mats[1], r0
+	dp4 r2.z, mats[2], r0
+	dp4 r2.w, mats[3], r0
+	mov opos.z, -r2.zzzz
+	; a w of nothing would be divided by: a millionth
+	cmp f0.xxxx, eq, eq, r2.wwww
+	ifc cmp.x
+		mov r2.w, f3.yyyy
+	.end
+	mov opos.w, r2.wwww
+	mul r5, f0.wwww, icol
+	add ocol, f3.xxxx, r5
+	mul r6, f1.xyyy, iex.xxxx
+	add otc1, f2, r6
+	mul r5, uvm.xyyy, itc.xyyy
+	add otc0, uvm.zwww, r5
+	end
+.end

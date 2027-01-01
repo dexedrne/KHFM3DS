@@ -23,6 +23,7 @@
  * keeps the state across sends and counts the vertex kicks per draw state; KH1_HOST_TRACE=5
  * prints each send's draw states after its gs lines.  The IMAGE data goes to the GS memory model
  * (host/null/gsmem.c, session 80), and KH1_HOST_TRACE=5 also prints each send's uploads. */
+#include "platform/lazy.h"
 #include "common.h"
 #include "dmawalk.h"
 #include "platform/canvas.h"
@@ -72,6 +73,8 @@ typedef struct {
     u32 t0;      /* (gifbulk) the first triple's place in the loop: the registers before it (A+D, TEX0) one by one */
     u32 spr;     /* issue 223 (pppsprite): a PACKED tag of [TEX0_1 / TEX0_2, A+D, ST, RGBAQ, XYZF2, ST, XYZF2] loops: 6 / 7 */
     u32 hq;      /* 2026-11-25 (hudquad): a PACKED tag of [A+D x 3, (UV, RGBAQ, XYZF2) x 3] loops, the HUD's quads */
+    u32 duo;     /* 2026-12-31: a PACKED tag whose registers end in [RGBAQ, XYZF2] pairs (the effects' shapes with no texture): 1, */
+    u32 d0;      /* and the first pair's place in the loop */
     u32 nloop;   /* an IMAGE packet's qwords in all */
     u32 regs[16];
     u32 packets, eop, image, blocks, mid;
@@ -147,9 +150,19 @@ u32 kh1_dma_prov_who(void) { return cs->who; } /* (gsmem.c gsprov: the running w
                                                      * KH1_DMA_SENDER_REST in the slot many share) */
 static KH1DmaSender *snd_slot(u32 who) {
     u32 i;
+#ifdef KH1_N3DS /* 2026-12-31: where it was found the last time (the table fills up: 70 senders of 80 bytes read a record in Leon's fight) */
+    static struct { u32 who, i; } at[64];
+    const u32 h = (who >> 2 ^ who >> 8 ^ who >> 14) & 63;
+    i = at[h].i;
+    if (who && at[h].who == who && (snd[i].who == who || snd[i].who == KH1_DMA_SENDER_REST)) return &snd[i];
+#endif
     for (i = 0; i < KH1_DMA_SENDERS - 1 && snd[i].who && snd[i].who != who; i++) ;
     /* the last slot takes the rest, under no sender's address (#504, dmawalk.h KH1_DMA_SENDER_REST) */
     if (!snd[i].who) snd[i].who = i == KH1_DMA_SENDERS - 1 ? KH1_DMA_SENDER_REST : who;
+#ifdef KH1_N3DS
+    at[h].who = who;
+    at[h].i = i;
+#endif
     return &snd[i];
 }
 /* 2026-11-25: a w_block's parts into its sender's slot (KH1DmaSender's clut_us and on): the running timers and counts
@@ -313,6 +326,15 @@ static void gif_qword(GifStream *g, const u32 *q) {
         if (h < g->nreg) {
             g->tri = x;
             g->t0 = h;
+        }
+    }
+    g->duo = 0;
+    if ((q[1] >> 26 & 3) == 0 && !g->tri && g->nreg >= 2) {
+        for (h = g->nreg; h >= 2 && g->regs[h - 2] == 1 && g->regs[h - 1] == 4; h -= 2)
+            ;
+        if (h < g->nreg) {
+            g->duo = 1;
+            g->d0 = h;
         }
     }
     g->packets++;
@@ -586,7 +608,12 @@ static u32 hq_loops(GifStream *g, const u32 *q, u32 v) {
  * was, drawn by gsregs.c kh1_gs_np_draw (pppnat=1, the default); with the check mode (pppnat=2) through the GIF form it
  * stands for (kh1_np_gif) and this file's GIF path, as before the builders wrote it */
 #define NP_BUF_QW 16384u
+#ifdef KH1_N3DS /* (lazy.h) */
+static void *np_buf_lz;
+#define np_buf (*(u32 (*)[NP_BUF_QW * 4])kh1_lazy(&np_buf_lz, sizeof(u32[NP_BUF_QW * 4])))
+#else
 static u32 np_buf[NP_BUF_QW * 4];
+#endif
 u32 kh1_np_bad;
 static void gif_block(GifStream *g, const u32 *q, u32 n);
 void kh1_np_report_once(void);
@@ -605,9 +632,36 @@ static void np_block(GifStream *g, const u32 *p, u32 m) {
     PP_TO(KH1_PPPPROF_VERTS);
     if (!kh1_gs_np_draw(p, m)) kh1_np_bad++;
 }
+#ifdef KH1_N3DS
+/* 2026-12-31: letters missing from a window and a patch from a face, on the console alone: its log has TEX0s that are a corner's place (4943ef80), each
+ * a texture then left out.  Of the first ones: the op they came in, by whom, from where, what the words about them are, and whether those are in the
+ * game's memory (then it is told which buffer) */
+static const u32 *gb_q;
+static u32 gb_n, gb_ref;
+void kh1_dma_odd_tex0(u32 reg, u32 lo, u32 hi) {
+    static u32 told, seen[32][2];
+    extern unsigned long kh1_host_frame(void);
+    u32 k, i;
+    for (k = 0; k < told; k++) if (seen[k][0] == lo && seen[k][1] == hi) return;
+    if (told >= 32) return;
+    seen[told][0] = lo; seen[told++][1] = hi;
+    printf("kh1-tex0: %08x %08x into %u at frame %lu: op %d, by %08x, block of %u at %08x%s", lo, hi, reg, kh1_host_frame(), kh1_dma_opk, cs ? cs->who : 0, gb_n, (u32)(unsigned long)gb_q,
+           gb_ref ? " (by its address)" : "");
+    for (i = 0; i < gb_n && i < 4096; i++) if (gb_q[i * 4] == lo && gb_q[i * 4 + 1] == hi) break;
+    if (i < gb_n && i < 4096) {
+        printf(", qword %u:", i);
+        for (k = i > 3 ? i - 3 : 0; k < i + 3 && k < gb_n; k++) printf(" %08x %08x %08x %08x%s", gb_q[k * 4], gb_q[k * 4 + 1], gb_q[k * 4 + 2], gb_q[k * 4 + 3], k + 1 == i ? " >" : ";");
+        printf(" the block's first: %08x %08x %08x %08x", gb_q[0], gb_q[1], gb_q[2], gb_q[3]);
+    } else printf(", not in it now");
+    printf("\n");
+}
+#endif
 static void gif_block(GifStream *g, const u32 *q, u32 n) {
     u32 i;
     if (!n) return;
+#ifdef KH1_N3DS
+    gb_q = q; gb_n = n; gb_ref = (u32)blk_by_ref;
+#endif
     g->blocks++;
     if (g->left) g->mid++;
     for (i = 0; i < n; i++, q += 4) {
@@ -683,6 +737,21 @@ static void gif_block(GifStream *g, const u32 *q, u32 n) {
             g->left -= v * 3;
             i += v * 3 - 1;
             q += (v * 3 - 1) * 4;
+            continue;
+        }
+        if (g->duo && ppp_bulk && g->left >= 2 && g->flg == 0 && !gs_keep && !pp_on && n - i >= 2 && g->k >= g->d0 &&
+            !((g->k - g->d0) & 1)) { /* 2026-12-31: [RGBAQ, XYZF2] pairs, as the triples above */
+            u32 v = n - i < g->left ? n - i : g->left;
+            if (g->d0 && v > g->nreg - g->k) v = g->nreg - g->k; /* to the loop's end */
+            v /= 2;
+            gif_set(g, 1);
+            gif_set(g, 4);
+            kh1_gs_packed_rgba_xyzf(q, v);
+            g->k = (g->k + v * 2) % g->nreg;
+            cs->pk += v * 2;
+            g->left -= v * 2;
+            i += v * 2 - 1;
+            q += (v * 2 - 1) * 4;
             continue;
         }
         PP_TO(KH1_PPPPROF_REGS);
@@ -2350,12 +2419,14 @@ static void vif_word(VifStream *v, u32 w, u32 addr) {
             kh1_natgrid_rec_code(cmd);
             if (cmd == 0x50 || cmd == 0x51) kh1_natgrid_rec_direct_src((const u32 *)(unsigned long)(addr + 4), (imm ? imm : 0x10000) * 4);
         }
+        if (__builtin_expect(kh1_natgrid_far_rec, 0)) kh1_natgrid_far_code(cmd, (const u32 *)(unsigned long)(addr + 4), imm);
         kh1_vif1_code(w);
         if (ak_cmd) {
             ak_cmd = 0;
             if (ak_ri < 3) ak_ri++;
         }
         if (ng_rec && cmd == 0x17) kh1_natgrid_rec_mscnt();
+        if (__builtin_expect(kh1_natgrid_far_rec, 0) && cmd == 0x17) kh1_natgrid_far_mscnt();
     }
     if (v->vif0 && (cmd == 0x02 || cmd == 0x03 || cmd == 0x06 || cmd == 0x50 || cmd == 0x51)) cmd = 0x7F;
     if (grid_kind >= 0) { /* 0.0.29: the grid's batches (MSCNT) and texture packets (DIRECT), counted */
@@ -2530,6 +2601,7 @@ static void gs_print_uploads(void) {
  * pixels: a texture in a render target's drawn bits (the 3D target 0x1A00, the Z area 0x0E00; session
  * 81) is not decoded but named ("texture ... in target N").  From the user's disc: never commit them. */
 static void gs_dump_textures(void) {
+#ifndef KH1_N3DS /* a debugging dump: 4 MiB */
     static KH1GsDraw d[256];
     static u32 seen[1024][5], nseen, pix[1024 * 1024];
     static unsigned char row[1024 * 4];
@@ -2575,6 +2647,7 @@ static void gs_dump_textures(void) {
         fclose(f);
         printf("kh1-host:   texture %s\n", path);
     }
+#endif
 }
 
 /* the HUD's anchors under a wide view (kh1_dma_hud_anchors, session 92) */
@@ -2584,6 +2657,11 @@ static u32 hud_via, hud_via_n;
 static s32 hud_margin, hud_env_shift;
 static int hud_follow; /* 2026-11-11: the send before was a moved part's staging send (a face picture may follow) */
 
+/* 2026-12-31: a bit for each address in the two lists below (its bits 4 to 13): nearly every send is in neither, and each was looked for in both from end to end */
+static u32 at_set[32];
+#define AT_ADD(p) (at_set[(u32)(unsigned long)(p) >> 9 & 31] |= 1u << ((u32)(unsigned long)(p) >> 4 & 31))
+#define AT_IN(a) (at_set[(a) >> 9 & 31] >> ((a) >> 4 & 31) & 1)
+static void at_make(void);
 void kh1_dma_hud_anchors(const KH1HudAnchor *tab, int n, u32 via, u32 via_n, s32 margin) {
     hud_tab = tab;
     hud_n = n;
@@ -2592,6 +2670,7 @@ void kh1_dma_hud_anchors(const KH1HudAnchor *tab, int n, u32 via, u32 via_n, s32
     hud_margin = margin;
     hud_env_shift = 0;
     hud_follow = 0;
+    at_make();
     gs_xshift(0);
 }
 
@@ -2601,6 +2680,12 @@ static int fs_n;
 static s32 fs_x0, fs_w;
 static u32 fs_what; /* the stretch of the send being walked (hud_send), 0 none */
 static int fs_ref0; /* #414: the first row of a packet queued by reference (KH1_FS_REF), fs_n without one */
+static void at_make(void) {
+    int i;
+    memset(at_set, 0, sizeof at_set);
+    for (i = 0; i < hud_n; i++) AT_ADD(hud_tab[i].env);
+    for (i = 0; i < fs_n; i++) AT_ADD(fs_tab[i].send);
+}
 
 void kh1_dma_fullscreen(const KH1FullScreen *tab, int n, s32 x0, s32 w) {
     fs_tab = tab;
@@ -2609,6 +2694,7 @@ void kh1_dma_fullscreen(const KH1FullScreen *tab, int n, s32 x0, s32 w) {
     fs_w = w;
     fs_what = 0;
     for (fs_ref0 = 0; fs_ref0 < n && !(tab[fs_ref0].what & KH1_FS_REF); fs_ref0++) ;
+    at_make();
     gs_xstretch(0, 0, 0);
 }
 
@@ -2673,7 +2759,7 @@ static void hud_send(u32 tadr) {
     int i;
     if (fs_n) {
         u32 what = 0;
-        for (i = 0; i < fs_n; i++)
+        for (i = AT_IN(tadr) ? 0 : fs_n; i < fs_n; i++)
             if ((u32)(unsigned long)fs_tab[i].send == tadr && !(fs_tab[i].what & KH1_FS_REF)) {
                 what = fs_tab[i].what;
                 break;
@@ -2698,7 +2784,7 @@ static void hud_send(u32 tadr) {
     }
     hud_follow = 0;
     hud_env_shift = 0;
-    for (i = 0; i < hud_n; i++)
+    for (i = AT_IN(tadr) ? 0 : hud_n; i < hud_n; i++)
         if ((u32)(unsigned long)hud_tab[i].env == tadr) {
             hud_env_shift = hud_tab[i].side * hud_margin;
             break;
@@ -2711,6 +2797,7 @@ int kh1_dma_ppp_eligible(u32 tadr) {
     if(!kh1_dma_quiet || kh1_host_trace>=4 || kh1_host_texdump ||
        (kh1_dma_after_send && kh1_dma_after_send_reads))return 0;
     if(hud_n && tadr-hud_via<hud_via_n)return 0;
+    if(!AT_IN(tadr))return 1;
     for(i=0;i<hud_n;i++)if((u32)(unsigned long)hud_tab[i].env==tadr)return 0;
     for(i=0;i<fs_n;i++)if((u32)(unsigned long)fs_tab[i].send==tadr)return 0;
     return 1;
@@ -2747,10 +2834,32 @@ static void pp_report229(void) { /* (issue 229: the host's line at the end, as p
                kh1_gs_spr_us[1] / 1000, kh1_gs_spr_us[2] / 1000, kh1_gs_spr_us[3] / 1000);
 }
 #endif
+#ifdef KH1_N3DS
+/* 2026-12-30 (gsregs.c kh1_gs_np_run, pipes.c kh1_pipes_np_run): the records that repeat the one before but for their
+ * vertices, taken in a row (KH1_N3DS_NPRUN: 1 the default, 0 each the whole way).  t: a record just run, of native sprites;
+ * d the next one, of the n qwords left */
+u32 kh1_gs_np_run(const u32 *t, const u32 *d, u32 n, const u32 **last, u32 *recs);
+int kh1_gs_np_check(int step, const u32 *t, const u32 *d); /* (NPRUN=2: each such record the whole way, compared) */
+u32 kh1_dma_npr_n[4]; /* records taken so, their sprites' runs, records of native sprites run the whole way, all records */
+static int np_sprites(const u32 *d) {
+    return d[0]>=8&&d[5]==KH1_NP_TAG1&&d[8]==KH1_NP_MAGIC&&d[4]==d[0]-1&&(d[9]&0xFFFF)==(KH1_NP_SPRITES|1u<<15)&&d[10]&&
+           kh1_np_ok(d+8,d[4]);
+}
+static int np_alike(const u32 *t,const u32 *d,u32 n) {
+    const u32 i=12+(t[11]&0xFF)*4;
+    return d[0]<n&&d[0]*4>=i+16&&d[8]==KH1_NP_MAGIC&&d[9]==t[9]&&d[11]==t[11]&&d[1]==t[1]&&d[i]==t[i]&&d[i+1]==t[i+1]&&
+           d[i+2]==t[i+2]&&d[i+3]==t[i+3];
+}
+#endif
 static void w_ppp(const u32 *a,const u32 *d,u32 n) {
     u32 t0=0,p0[5],p1[5],i;
     static u32 last_hash;
     int pg=kh1_dma_pppgpu_begin&&kh1_dma_pppgpu_begin();
+#ifdef KH1_N3DS
+    static int np_on=-1;
+    const u32 *t=0;
+    if(np_on<0){const char *e=getenv("KH1_N3DS_NPRUN");np_on=e?atoi(e):1;}
+#endif
     (void)a;
     ppp_bulk=1;
     kh1_dma_opk=2;
@@ -2785,6 +2894,26 @@ static void w_ppp(const u32 *a,const u32 *d,u32 n) {
     while(n) {
         u32 count=d[0];
         if(count>=n)break;
+#ifdef KH1_N3DS
+        kh1_dma_npr_n[3]++;
+        int ckd=np_on==2&&t&&np_alike(t,d,n)&&kh1_gs_np_check(0,t,d);
+        const u32 *ct=t;
+        if(t&&np_on!=2&&np_alike(t,d,n)) {
+            const u32 *l;
+            u32 recs,q=kh1_gs_np_run(t,d,n,&l,&recs);
+            if(q) {
+                t0_tadr=l[2];
+                cs->blocks+=recs;cs->qw+=q-recs;
+                kh1_dma_blk_n+=recs;kh1_dma_blk_qw+=q-recs;
+                kh1_dma_npr_n[0]+=recs;kh1_dma_npr_n[1]++;kh1_dma_npr_n[3]+=recs-1;
+                t=l;
+                d+=q*4;n-=q;
+                continue;
+            }
+        }
+        t=np_on&&pg&&kh1_pppnat==1&&!pp_on&&kh1_dma_pppsprite==1&&np_sprites(d)?d:0;
+        if(t)kh1_dma_npr_n[2]++;
+#endif
         PP_TO(KH1_PPPPROF_REC);
         if(pp_on){kh1_dma_pppprof_n[1]++;pp_hash=2166136261u;}
         else if(pp_whole)kh1_dma_pppprof_n[1]++;
@@ -2807,6 +2936,9 @@ static void w_ppp(const u32 *a,const u32 *d,u32 n) {
         cs->blocks++;cs->qw+=count;
         kh1_dma_blk_n++;kh1_dma_blk_qw+=count;
         gif_block(&ws[0],d+4,count);
+#ifdef KH1_N3DS
+        if(ckd)kh1_gs_np_check(1,ct,d);
+#endif
         if(pp_on){kh1_dma_pppprof_n[4]+=pp_hash==last_hash;last_hash=pp_hash;}
         d+=(count+1)*4;n-=count+1;
     }
@@ -3174,7 +3306,13 @@ u32 kh1_dma_nmc_us[3];
 u32 kh1_pipes_nm_bound(void) __attribute__((weak));
 #define NMC_TAB 2048u
 #define NMC_QW 16u
+#ifdef KH1_N3DS /* (lazy.h) */
+typedef struct { u32 q, n, gen, out[7]; } NmcTab;
+static void *nmc_tab_lz;
+#define nmc_tab (*(NmcTab (*)[NMC_TAB])kh1_lazy(&nmc_tab_lz, sizeof(NmcTab[NMC_TAB])))
+#else
 static struct { u32 q, n, gen, out[7]; } nmc_tab[NMC_TAB];
+#endif
 static u32 nmc_pw[NMC_QW * 4], nmc_pn, nmc_pgen_after, nmc_pkey[6], nmc_pok;
 static void nmc_out(u32 *o) {
     const KH1GsState *st = kh1_gs_state();
@@ -3798,7 +3936,11 @@ static void bc_send(u32 (*tags)[2], u32 n, VifStream *v, int dry) {
     bc_count(tags, n, v, dry);
 }
 /* natcall=2: what each pass hands on, a record { kind (1 a payload, 2 a kick), qwords, 0, 0 } and the qwords each */
+#ifdef KH1_N3DS /* a check mode's (natcall=2) */
+#define BC_CAP_QW 64
+#else
 #define BC_CAP_QW 65536
+#endif
 static u32 bc_cap[2][BC_CAP_QW][4], bc_capn[2], bc_capbig[2];
 static int bc_side;
 static void (*bc_draw)(const u32 *q, u32 nqw), (*bc_kick)(const u32 *q, u32 nqw);
@@ -4001,10 +4143,25 @@ extern u32 kh1_vif1_gc_play(const u32 (*o)[3], u32 n, void (*mark)(void), u32 sl
 extern u32 kh1_vif1_gc_draw(const u32 (*o)[3], u32 n, void (*mark)(void), u32 slot, u32 uid, int chk) __attribute__((weak));
 extern u32 kh1_room_changes __attribute__((weak));
 extern unsigned int kh1_host_cd_reads __attribute__((weak));
-#define GC_N 2048 /* (1024 sets of two) */
+#ifdef KH1_N3DS
+#define GC_N 512 /* 256 two-way sets, 40 KiB reserved before flight. */
+#else
+#define GC_N 2048
+#endif
 #define GC_TAGS 64
+#ifdef KH1_N3DS
+#define KH1_MEMO_C2 1 /* (natgridmemo beside natmap C2) */
+#else
+#define KH1_MEMO_C2 0
+#endif
 #define GC_TPOOL 32768 /* the records' tags (address and words), and their calls: kept in two pools, all dropped when one */
 #define GC_OPOOL 131072 /* is full (kh1_dma_gc_n[9]) */
+#ifdef KH1_N3DS /* the Gummi Ship's replayed calls: small until it is drawn there, a full pool only starts again */
+#undef GC_TPOOL
+#undef GC_OPOOL
+#define GC_TPOOL 2048
+#define GC_OPOOL 8192
+#endif
 typedef struct {
     u32 a, ntag, nop, t0, o0; /* the chain's address; its tags and calls, at t0 / o0 in the pools */
     u32 cl0, wl0, cl1, wl1, pos1, codes, unpacks, blocks, mid, tte_hi, ncode;
@@ -4948,6 +5105,7 @@ static void rbo_flush(void) {
         rbo_marks_put(m2);
     }
 }
+extern u32 kh1_natobj_handing __attribute__((weak));
 static int rbo_part(const u32 *p, u32 nqw, u32 end) {
     u32 a[3], *r = rbo_w + rbo_wn * 4;
     if (rbo_mw) { /* (rbop=2: a walked send's start held too: w_rbpw, whatever the payload's kind) */
@@ -4971,7 +5129,8 @@ static int rbo_part(const u32 *p, u32 nqw, u32 end) {
         kh1_dma_rbo_n[4]++;
         return 1;
     }
-    if ((p[0] & 0xFF) != KH1_NAT_LITP_PROG && (p[0] & 0xFF) != KH1_NAT_LIT_PROG) {
+    if ((p[0] & 0xFF) != KH1_NAT_LITP_PROG && (p[0] & 0xFF) != KH1_NAT_LIT_PROG &&
+        !(&kh1_natobj_handing && kh1_natobj_handing)) { /* (the 3DS's plain form: natobj.c NO_PLAIN) */
         kh1_dma_rbo_n[3]++;
         return 0; /* (nat_put goes on; its own put flushes the hold first) */
     }
@@ -5483,6 +5642,12 @@ static int rf_mode(void) { return &kh1_rafar_mode ? kh1_rafar_mode() : 0; }
 static void rf_note(int k, int num) {
     if (&kh1_rafar_note) kh1_rafar_note(k, num);
 }
+static void fb_direct(void *ctx, const u32 *q, u32 n) { /* a replayed block's DIRECT, as vif_word and vif_block hand on a REF's */
+    VifStream *v = (VifStream *)ctx;
+    v->direct++;
+    walk_dqw += n;
+    direct_run(v, q, n);
+}
 static int ra_send(u32 tadr, KH1DmaWhere where) { /* 0 taken; -1 the walk's (nothing done) */
     static u32 t[6][2];
     u32 nt = 0, i;
@@ -5563,7 +5728,15 @@ static int ra_send(u32 tadr, KH1DmaWhere where) { /* 0 taken; -1 the walk's (not
             v.pos = 0;
             v.ref = 1;
             v.cls = KH1_P2_REF_IMG;
-            vif_block(&v, (u32 *)(unsigned long)g[1], qwc, g[1]);
+            if (num == 2 && kh1_dma_p2ref && kh1_gsq_on && kh1_dma_vu1 && !gc_recording && !ng_rec && ak_shape < 0 &&
+                kh1_natgrid_far_replay((const u32 *)(unsigned long)g[1], qwc, &v, fb_direct, ng_path1, &cl, &wl)) {
+                v.cl = cl;
+                v.wl = wl;
+                kh1_vif1_code(0x01000000u | wl << 8 | cl); /* (STCYCL as the block's words leave it) */
+            } else {
+                vif_block(&v, (u32 *)(unsigned long)g[1], qwc, g[1]);
+                if (kh1_natgrid_far_rec) kh1_natgrid_far_end(!v.need && !v.pad && !v.nq && !v.in_direct, v.cl, v.wl);
+            }
             kh1_dma_ra_n[4]++;
         }
     }
@@ -6623,8 +6796,11 @@ static int dma_walk(int ch, u32 chcr, u32 tadr, KH1DmaWhere where) {
                     vif_word(&v, t[3], tags[i][0] + 12);
                 }
                 /* 2026-11-15 (natgrid.h kh1_natgrid_memo): P0's cells from the list kept for the same run of cells */
+                /* (2026-12-30, the 3DS: with natmap C2 too.  C2 is on by default since 2026-11-15, for the native map, which the 3DS does without:
+                 * this list was left out with it, and the same 480 cells were gone through again every picture.  The list rests on what a replay
+                 * rests on, grid_ready and grid_key, which know C2's state) */
                 if (grid_kind == 0 && i == 3 && id == 3 && qwc && kh1_natgrid_memo && !kh1_natmap && !kh1_natmap_c1 &&
-                    !kh1_vu1_c2 && kh1_dma_vu1 && !tte && !v.need && !v.pad && !v.nq && !v.in_direct) {
+                    (!kh1_vu1_c2 || KH1_MEMO_C2) && kh1_dma_vu1 && !tte && !v.need && !v.pad && !v.nq && !v.in_direct) {
                     KH1NatGridOut o;
                     u32 cl, wl, nb, nd, n;
                     o.ctx = &v;

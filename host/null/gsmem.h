@@ -305,7 +305,13 @@ const u32 *kh1_gsmem_snap_block(u32 b);
  * store's number): the same three for the same block at two takes are the same 256 bytes.  kh1_gsmem_idchk: every
  * block a take copies or notes compared with its bytes at the take before when its id is the same (checked, differed,
  * the last one that did: block | kind << 16); kh1_gsmem_id_kind: ids set at takes by kind */
+#ifdef KH1_N3DS /* (lazy.h) */
+#include "platform/lazy.h"
+extern void *kh1_gsmem_snap_id_lz;
+#define kh1_gsmem_snap_id (*(u32 (*)[16384][4])kh1_lazy(&kh1_gsmem_snap_id_lz, sizeof(u32[16384][4])))
+#else
 extern u32 kh1_gsmem_snap_id[16384][4];
+#endif
 /* 2026-12-09 (gsmem.c blk_pv; config gsprov=, 0 the default, profiling): kh1_gsmem_snap_id[b][3] is 1 + block b's last
  * writer's slot in kh1_gsmem_prov_key ({GS worker op, sender, store kind}), 0 not known; kh1_gsmem_prov_keys slots set */
 #define KH1_GSPROV_N 128

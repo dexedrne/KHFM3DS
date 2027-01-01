@@ -220,6 +220,122 @@ static void nb_walk(f32 (*m)[4], s32 k) {
     if (x->kid[1] >= 0) nb_walk(m, x->kid[1]);
 }
 
+/* 2026-12-30 (KH1_HOST_NCMID; the console's): the clip test (func_00107ab8) of a cell whose eight corners are a box's, from its middle and half sizes: 24
+ * bytes in a row for all cells, not 128 each, and 12 products with 18 for the reach, not 8 corners' 128.  The test asks whether all eight lie beyond one
+ * plane, and whether one of the first seven lies beyond the far one.  x > |w| is x - w > 0 and x + w > 0, both linear in the place, so each has its least
+ * over the box where the reach is taken off the middle's: the same answer, but for the rounding.  Within ng_e of a plane, or with the far plane through the
+ * box, the test itself is asked.  NCMID=2: both, compared */
+#ifdef KH1_N3DS
+int kh1_natch_mid = 1;
+#else
+int kh1_natch_mid;
+#endif
+u32 kh1_natch_midn[4]; /* cells answered so; asked of the test itself; compared; differing */
+typedef struct { f32 c[3], e[3]; } NgMid;
+static NgMid ng_mid[1024];
+static u8 ng_box[1024]; /* 1 its corners are a box's */
+static const void *ng_src;
+static s32 ng_n;
+static u32 ng_made = ~0u;
+static f32 ng_big, ng_e, ng_c[4][3], ng_o[4], ng_r[6][3]; /* rows x y z w: their coefficients, the last's; the reach of x-w x+w y-w y+w z-w z+w */
+static void ng_build(const u8 *src, s32 n) {
+    s32 j;
+    u32 c, k;
+    ng_big = 1;
+    for (j = 0; j < n; j++) {
+        const f32 *p = (const f32 *)(src + 16 + j * 128);
+        f32 lo[3], hi[3];
+        u32 seen = 0, ok = 1, flat = 0;
+        for (k = 0; k < 3; k++) {
+            lo[k] = hi[k] = p[k];
+            for (c = 1; c < 8; c++) {
+                if (p[c * 4 + k] < lo[k]) lo[k] = p[c * 4 + k];
+                if (p[c * 4 + k] > hi[k]) hi[k] = p[c * 4 + k];
+            }
+            if (nb_abs(lo[k]) > ng_big) ng_big = nb_abs(lo[k]);
+            if (nb_abs(hi[k]) > ng_big) ng_big = nb_abs(hi[k]);
+            ng_mid[j].c[k] = (hi[k] + lo[k]) * 0.5f;
+            ng_mid[j].e[k] = (hi[k] - lo[k]) * 0.5f;
+            if (hi[k] == lo[k]) flat |= 1u << k;
+        }
+        for (c = 0; c < 8; c++) {
+            u32 at = 0;
+            for (k = 0; k < 3; k++) {
+                const f32 v = p[c * 4 + k];
+                if (v == hi[k]) at |= 1u << k;
+                else if (v != lo[k]) ok = 0;
+            }
+            if (p[c * 4 + 3] != 1.0f) ok = 0;
+            for (k = 0; k < 8; k++) if (!(k & ~flat)) seen |= 1u << (at ^ k); /* (flat along an axis: a corner is both of that axis' two) */
+        }
+        ng_box[j] = (u8)(ok && seen == 0xFF);
+    }
+    ng_src = src;
+    ng_n = n;
+    ng_made = nb_file;
+}
+/* a picture's matrix (out[c] = sum_j m[j][c] p[j]) */
+static void ng_view(f32 (*m)[4]) {
+    u32 c, k;
+    f32 s = 0;
+    for (c = 0; c < 4; c++) {
+        for (k = 0; k < 3; k++) ng_c[c][k] = m[k][c];
+        ng_o[c] = m[3][c];
+    }
+    for (c = 0; c < 3; c++)
+        for (k = 0; k < 3; k++) {
+            ng_r[c * 2][k] = nb_abs(ng_c[c][k] - ng_c[3][k]);
+            ng_r[c * 2 + 1][k] = nb_abs(ng_c[c][k] + ng_c[3][k]);
+        }
+    for (c = 0; c < 4; c++) { const f32 t = (nb_abs(m[0][c]) + nb_abs(m[1][c]) + nb_abs(m[2][c])) * ng_big + nb_abs(m[3][c]); if (t > s) s = t; }
+    ng_e = 1e-5f * s;
+}
+/* 0, 1, 2 as func_00107ab8; 3 too near to say */
+static __inline__ s32 ng_test(const NgMid *b) {
+    const f32 x = b->c[0], y = b->c[1], z = b->c[2], ex = b->e[0], ey = b->e[1], ez = b->e[2], g = ng_e;
+    const f32 w = ng_c[3][0] * x + ng_c[3][1] * y + ng_c[3][2] * z + ng_o[3];
+    f32 v, r0, r1, a0, a1;
+    s32 near = 0;
+#define NG_AXIS(c) \
+    v = ng_c[c][0] * x + ng_c[c][1] * y + ng_c[c][2] * z + ng_o[c]; \
+    r0 = ng_r[(c) * 2][0] * ex + ng_r[(c) * 2][1] * ey + ng_r[(c) * 2][2] * ez; \
+    r1 = ng_r[(c) * 2 + 1][0] * ex + ng_r[(c) * 2 + 1][1] * ey + ng_r[(c) * 2 + 1][2] * ez
+#define NG_BEYOND(p, q) do { a0 = (p); a1 = (q); if (a0 > g && a1 > g) return 2; if (a0 > -g && a1 > -g) near = 1; } while (0)
+    NG_AXIS(0);
+    NG_BEYOND(v - w - r0, v + w - r1);   /* x > |w| at every corner */
+    NG_BEYOND(w - v - r0, -v - w - r1);  /* x < -|w| */
+    NG_AXIS(1);
+    NG_BEYOND(v - w - r0, v + w - r1);
+    NG_BEYOND(w - v - r0, -v - w - r1);
+    NG_AXIS(2);
+    NG_BEYOND(w - v - r0, -v - w - r1);  /* z < -|w| */
+    if (near) return 3;
+    if (v - w + r0 < -g || v + w + r1 < -g) return 0; /* z > |w| at none */
+    if (v - w - r0 > g && v + w - r1 > g) return 1;   /* at all */
+    return 3;
+#undef NG_AXIS
+#undef NG_BEYOND
+}
+/* 2026-12-31: the tree of blocks (nb_split, made once a grid file) asked by their middles as the cells are.  What lies beyond a plane by ng_e over the whole block
+ * lies beyond it over every cell in it, so the test would say 2 of each: its cells are marked and not asked */
+static void ng_walk(s32 k) {
+    const NbBox *x = &nb_box[k];
+    u32 j;
+    if (x->ok) {
+        NgMid b;
+        for (j = 0; j < 3; j++) {
+            b.c[j] = (x->hi[j] + x->lo[j]) * 0.5f;
+            b.e[j] = (x->hi[j] - x->lo[j]) * 0.5f;
+        }
+        if (ng_test(&b) == 2) {
+            for (j = 0; j < x->n; j++) nb_mark[nb_idx[x->at + j]] = nb_pic;
+            return;
+        }
+    }
+    if (x->kid[0] >= 0) ng_walk(x->kid[0]);
+    if (x->kid[1] >= 0) ng_walk(x->kid[1]);
+}
+
 #define NC_CELLS 1024u /* (D_00494BB0: the grid's cells, 1,024 at most) */
 typedef struct {
     u32 rows[NC_CELLS + 4][2]; /* the set-up's three tags, a row per cell (its table entry, id 3), the END */
@@ -265,6 +381,7 @@ static int nc_mode(void) {
         if (e) kh1_natch = atoi(e);
         if ((e = getenv("KH1_HOST_NCBLOCK")) != 0) kh1_natch_block = atoi(e);
         if ((e = getenv("KH1_HOST_NCPLD")) != 0) kh1_natch_pld = atoi(e);
+        if ((e = getenv("KH1_HOST_NCMID")) != 0) kh1_natch_mid = atoi(e);
 #ifndef __vita__
         atexit(nc_report);
 #endif
@@ -329,7 +446,7 @@ void func_00107548(f32 (*mtx)[4], void *src) {
     f32 *z0, *z1;
     s32 *tbl, last0 = 0, last1 = 0, i, k, r, b;
     NcList *l;
-    int mode = nc_mode(), tags, nbm, pld;
+    int mode = nc_mode(), tags, nbm, pld, mid;
     u32 c0 = nc_clock();
     if (!mode) {
         kh1c_func_00107548(mtx, src);
@@ -375,10 +492,36 @@ void func_00107548(f32 (*mtx)[4], void *src) {
         kh1_natch_tus[0] += nc_clock() - t0;
     }
     pld = kh1_natch_pld >= 1 && kh1_natch_pld <= 2 ? kh1_natch_pld : 0;
+    mid = kh1_natch_mid && D_00494BB0 > 0 && D_00494BB0 <= (s32)NC_CELLS ? kh1_natch_mid : 0;
+    if (mid) {
+        if (ng_made != nb_file || ng_src != src || ng_n != D_00494BB0) ng_build((const u8 *)src, D_00494BB0);
+        ng_view(w->m);
+        if (mid == 1 && !nbm) {
+            if (nb_made != nb_file || nb_src != src || nb_n != D_00494BB0) nb_build((const u8 *)src, D_00494BB0);
+            if (!++nb_pic) {
+                memset(nb_mark, 0, sizeof nb_mark);
+                nb_pic = 1;
+            }
+            if (nb_nbox) ng_walk(0);
+            {
+                extern char *getenv(const char *);
+                static int chk;
+                if (!chk) chk = getenv("KH1_N3DS_NGCHECK") ? 2 : 1; /* (a test's: every marked cell asked as well, the ones that are not outside counted) */
+                nbm = chk; /* (the loop below: a marked cell's state 0, as the test's 2 leaves it) */
+            }
+        }
+        if (mid == 1 && pld == 1) pld = 3; /* (the cells' corners are read of a few only) */
+    }
     for (i = 0; i < D_00494BB0; i++) {
         NcEnt *e = &D_00494BA8[i];
         k = (i + 1) * 4;
-        if (pld) { /* (ncpld: the cell NCPLD_AHEAD on asked for; a prefetch past the cells reads nothing that faults) */
+        if (pld == 3) {
+            if (i + NCPLD_AHEAD < D_00494BB0) {
+                __builtin_prefetch(&ng_mid[i + NCPLD_AHEAD]);
+                __builtin_prefetch(&D_00494BA8[i + NCPLD_AHEAD]);
+                __builtin_prefetch(&tbl[k + NCPLD_AHEAD * 4]);
+            }
+        } else if (pld) { /* (ncpld: the cell NCPLD_AHEAD on asked for; a prefetch past the cells reads nothing that faults) */
             if (i + NCPLD_AHEAD < D_00494BB0) {
                 const u8 *c = (const u8 *)src + 16 + (i + NCPLD_AHEAD) * 128;
                 __builtin_prefetch(c);
@@ -403,13 +546,24 @@ void func_00107548(f32 (*mtx)[4], void *src) {
             if (func_00107520(i)) { /* (check mode: tested as well) */
                 kh1_natch_bn[3]++;
                 if (func_00107ab8(w->m, (u8 *)src + 16 + i * 128) != 2) kh1_natch_bn[4]++;
+#ifdef KH1_N3DS
+                { extern int printf(const char *, ...); if (kh1_natch_bn[3] % 100000 == 0 || (kh1_natch_bn[4] && kh1_natch_bn[4] < 40)) printf("kh1-ngcheck: %lu marked cells asked, %lu not outside\n", (unsigned long)kh1_natch_bn[3], (unsigned long)kh1_natch_bn[4]); }
+#endif
             }
         }
         if (pld ? !(D_002BCC98 & e->key) : !func_00107520(i)) {
             e->state = 0;
             continue;
         }
-        if (!(++nc_cs & 15) && kh1_vu1_clock) { /* (the clip test alone, 1 cell in 16: two clock reads) */
+        r = mid && ng_box[i] ? ng_test(&ng_mid[i]) : 3;
+        if (mid == 2 && r != 3) { /* (check mode) */
+            const s32 q = func_00107ab8(w->m, (u8 *)src + 16 + i * 128);
+            kh1_natch_midn[2]++;
+            if (q != r) { if (!kh1_natch_midn[3]++) printf("kh1-host: ncmid: cell %d: %d, the test says %d\n", (int)i, (int)r, (int)q); r = q; }
+        }
+        kh1_natch_midn[r == 3]++;
+        if (r != 3) ;
+        else if (!(++nc_cs & 15) && kh1_vu1_clock) { /* (the clip test alone, 1 cell in 16: two clock reads) */
             u32 t0 = kh1_vu1_clock();
             r = func_00107ab8(w->m, (u8 *)src + 16 + i * 128);
             kh1_natch_tus[2] += kh1_vu1_clock() - t0;

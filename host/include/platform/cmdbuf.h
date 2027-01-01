@@ -81,7 +81,11 @@
  * read-back, or an upload into the pass's own target (its later draws go over the texels).
  * Not part of the PS2 build. */
 #ifndef KH1_PS2
+#ifdef KH1_N3DS
+#define KH1_CMD_MAX 3584     /* (2,048 dropped draws in Atlantica and Traverse Town; the most a frame took is in the log: kh1_cmd_hi) */
+#else
 #define KH1_CMD_MAX 4096     /* commands a frame (session 141: 1,024 dropped a third of a Destiny Islands frame) */
+#endif
 #define KH1_CMD_PASSES 256   /* passes a frame */
 #define KH1_CMD_TARGETS 32   /* distinct colour targets (rt, fbp) tracked across frames */
 
@@ -148,8 +152,11 @@ typedef struct {
     u32 xoff;          /* 0.0.55 (xi32 2, cmdbuf.c natjc): the nv 32-bit indices at this byte offset in kh1_natjc_mem */
     u32 xspan;         /* 2026-11-20 (#214, natvbreb): a cached draw's indices are all below this (counted from xv, an
                         * upper bound: each run's entry start plus KH1_CMD_VB_ENTRY_V); 0 unknown (no base moved back) */
+    u32 byc;           /* 2026-12-29 (kh1_cmd_by): with byf, the colour (RGBA8) and the fog F of all its vertices, whose own are not read */
+    u16 byf;           /* 0x100 | F, 0 none: the vertices' */
     f32 sof;           /* 2026-12-08 (grabcanvas, cmdbuf.c): with sk, s (and the shader's region on u) taken as (s + sof) sk:
                         * the view's margin over 2^TW, so a canvas u reads the canvas's texels of a wide target */
+    u32 xgen;          /* 2026-12-29 (xi32 2): the kept list's own number, never another list's; 0 not known */
 } KH1Cmd;
 
 enum { KH1_KEEP_NONE, KH1_KEEP_BJK, KH1_KEEP_JC, KH1_KEEP_JCB };
@@ -365,6 +372,9 @@ extern u32 kh1_cmd_natrecskip_n;
 extern int kh1_cmd_xjoin;
 extern u32 kh1_cmd_xjoin_hits, kh1_cmd_xjoin_no;
 int kh1_cmd_prims_put(KH1CmdRec *r, const KH1DrawState *d, const KH1GpuVert *v, u32 nper, u32 count);
+/* 2026-12-30: where kh1_cmd_prims_put will put them and how many vertices fit (after kh1_cmd_prims_ok; 0 none), for a caller
+ * that writes them there itself and then puts them with v 0 */
+KH1GpuVert *kh1_cmd_prims_at(const KH1CmdRec *r, u32 *room);
 /* the native renderer (natdraw.h): a run's n GPU vertices (triangles; position, the matrix index in pad[0]) and its
  * nmat matrices (4 x 4 floats each, already folded with the screen mapping) as one draw command of its own (nothing
  * batched with it), culled by `cull` (KH1_NAT_CULL_*, with natdraw.h's KH1_NAT_LIN for P0's: the shader's lin) */
@@ -400,6 +410,9 @@ extern int kh1_cmd_natjc;
 /* P2a: P0 descriptor hints; full record/page validation, current dynamic state. */
 extern int kh1_cmd_jcplan;
 extern u32 kh1_cmd_jcplan_hits, kh1_cmd_jcplan_misses, kh1_cmd_jcplan_records;
+/* 2026-12-29 (the 3DS port, natdraw.c kh1_natvb_bydraw): the next cached runs' own colour and fog (0x100 | F; 0: their vertices'), set
+ * around kh1_cmd_native_vbs by pipes.c; runs join only under the same */
+extern u32 kh1_cmd_byc, kh1_cmd_byf;
 extern u8 *kh1_natjc_mem;   /* the kept lists' memory (0: natjc off), read by the GPU as an index buffer */
 extern u32 kh1_natjc_bytes;
 /* P1: startup-only capacity (4096 reference, 8192 default). Returns 0 on
@@ -451,7 +464,7 @@ int kh1_cmd_native_bj(KH1CmdRec *r, const KH1DrawState *d, const KH1RenderPass *
  * CPU memory, for a draw that must copy its vertices: the wide view's sampled target) */
 extern int kh1_cmd_natbjk;
 extern u32 kh1_cmd_natbjk_put, kh1_cmd_natbjk_hits, kh1_cmd_natbjk_gone, kh1_cmd_natbjk_noroom;
-int kh1_cmd_jc_put(const u32 *ix, u32 n, u32 *ent, u32 *gen, u32 *goff);
+int kh1_cmd_jc_put(const void *ix, u32 n, u32 *ent, u32 *gen, u32 *goff);
 int kh1_cmd_jc_live(u32 ent, u32 gen);
 int kh1_cmd_native_bjk(KH1CmdRec *r, const KH1DrawState *d, const KH1RenderPass *p, const void *xv, const u32 *xj, u32 xoff,
                        u32 n, const f32 *mats, u32 nmat, u32 home, u32 cull, u32 seq, u32 skin);

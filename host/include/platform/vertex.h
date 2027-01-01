@@ -135,6 +135,7 @@ u32 kh1_vertex_variants(const KH1PipeSet *s, u32 *mask);
  * one-bone vertex).  Its draws start at a 32-byte boundary in the vertex ring (v0 counts 32-byte units as for
  * KH1GpuVert), with this stride */
 #define KH1_VTX_SKIN_STRIDE 52
+#define KH1_VTX_SKP_STRIDE 16 /* 2026-12-29 (KH1_N3DS): a kept skin's corner in all three forms, its places packed after them (natdraw.c skp_make) */
 typedef struct {
     f32 x, y, z, w;
     f32 s, t, q;

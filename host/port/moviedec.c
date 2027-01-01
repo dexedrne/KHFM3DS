@@ -242,6 +242,27 @@ static void make_tables(void) {
     tables_made = 1;
 }
 
+/* an ARM11 without NEON (the 3DS): unaligned words, a byte swap in one instruction and a dear multiply.  Its own bit reader, and a
+ * transform that leaves out the half of the coefficients that are nearly always nothing */
+#if defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH == 6 && !defined(__ARM_NEON) && !defined(KH1_MVD_PLAIN)
+#define MVD_ARM6 1
+#endif
+
+#ifdef MVD_ARM6
+/* the bits, first bit first: at least 25 in buf after a fill, which reads the word at pos (up to 3 bytes past the stream's end, where
+ * the caller's buffer goes on) */
+typedef struct {
+    const u8 *p, *end;
+    u32 buf, pos;
+} Bits;
+typedef struct { u32 w; } __attribute__((packed, may_alias)) AnyWord;
+static inline void bits_start(Bits *b, const u8 *p, u32 len) { b->p = p; b->end = p + len; b->buf = b->pos = 0; }
+static inline int bits_over(const Bits *b) { return b->p + (b->pos >> 3) > b->end + 1; }
+static inline void bits_fill(Bits *b) { b->buf = __builtin_bswap32(((const AnyWord *)(b->p + (b->pos >> 3)))->w) << (b->pos & 7); }
+static inline u32 bits_peek(const Bits *b, int n) { return b->buf >> (32 - n); }
+static inline void bits_skip(Bits *b, int n) { b->buf <<= n; b->pos += (u32)n; }
+static inline u32 bits_get(Bits *b, int n) { u32 v = b->buf >> (32 - n); b->buf <<= n; b->pos += (u32)n; return v; }
+#else
 /* the bits, first bit first: at least 25 in buf after a fill */
 typedef struct {
     const u8 *p, *end;
@@ -249,6 +270,8 @@ typedef struct {
     int left;
 } Bits;
 
+static inline void bits_start(Bits *b, const u8 *p, u32 len) { b->p = p; b->end = p + len; b->buf = 0; b->left = 0; }
+static inline int bits_over(const Bits *b) { return b->p > b->end + 4; }
 static inline void bits_fill(Bits *b) {
     while (b->left <= 24) {
         u32 c = b->p < b->end ? *b->p : 0;
@@ -268,6 +291,7 @@ static inline u32 bits_get(Bits *b, int n) {
     b->left -= n;
     return v;
 }
+#endif
 
 /* ---- the inverse DCT: the LLM factorisation, 13-bit constants, 2 extra bits between the passes ---- */
 #define CB 13
@@ -450,6 +474,59 @@ static void idct_neon(const s16 *blk, u8 *out, int stride) {
 
 int kh1_mvd_scalar_idct; /* the C transform even with NEON (a test) */
 
+#ifdef MVD_ARM6
+/* IDCT_1D with i4 .. i7 nothing: the same sums, the constants of each input added up beforehand */
+#define IDCT_1D4(i0, i1, i2, i3, SHIFTIN, o0, o1, o2, o3, o4, o5, o6, o7)                                      \
+    do {                                                                                                     \
+        s32 u0 = (s32)(i0) * (1 << CB) + (SHIFTIN), u1 = (i1), u2 = (i2), u3 = (i3), e0, e1, e2, e3, d0, d1, d2, d3; \
+        e0 = u0 + u2 * (F0_541 + F0_765);                                                                    \
+        e3 = u0 - u2 * (F0_541 + F0_765);                                                                    \
+        e1 = u0 + u2 * F0_541;                                                                               \
+        e2 = u0 - u2 * F0_541;                                                                               \
+        d3 = u1 * (F1_501 - F0_899 - F0_390 + F1_175) + u3 * F1_175;                                         \
+        d2 = u1 * F1_175 + u3 * (F3_072 - F2_562 - F1_961 + F1_175);                                         \
+        d1 = u1 * (F1_175 - F0_390) + u3 * (F1_175 - F2_562);                                                \
+        d0 = u1 * (F1_175 - F0_899) + u3 * (F1_175 - F1_961);                                                \
+        o0 = e0 + d3; o7 = e0 - d3; o1 = e1 + d2; o6 = e1 - d2;                                              \
+        o2 = e2 + d1; o5 = e2 - d1; o3 = e3 + d0; o4 = e3 - d0;                                              \
+    } while (0)
+#define SAT8(v, sh) __extension__({ s32 r_; __asm__("usat %0, #8, %1, asr %2" : "=r"(r_) : "r"(v), "i"(sh)); (u8)r_; })
+#define FOUR(a, b, c, d) ((u32)(a) | (u32)(b) << 8 | (u32)(c) << 16 | (u32)(d) << 24)
+/* blk as idct_put's; rows its mask of rows, cols one of columns.  Columns first (few hold anything), then the rows, whose 8 samples go
+ * out as two words */
+static void idct_arm6(const s16 *blk, u32 rows, u32 cols, u8 *out, int stride) {
+    s32 ws[64];
+    int r, c;
+    const int sh = CB + P1 + 3;
+    int right = cols >> 4 != 0;
+    if (!(rows >> 1) && !(cols >> 1)) {
+        s32 v = (blk[0] + 4) >> 3;
+        u32 w = (u32)(v < 0 ? 0 : v > 255 ? 255 : v) * 0x01010101u;
+        for (r = 0; r < 8; r++, out += stride) ((u32 *)out)[0] = ((u32 *)out)[1] = w;
+        return;
+    }
+    for (c = 0; c < (right ? 8 : 4); c++) {
+        const s16 *i = blk + c;
+        s32 *o = ws + c, a0, a1, a2, a3, a4, a5, a6, a7;
+        if (!(cols >> c & 1)) { o[0] = o[8] = o[16] = o[24] = o[32] = o[40] = o[48] = o[56] = 0; continue; }
+        if (!(rows >> 1)) { o[0] = o[8] = o[16] = o[24] = o[32] = o[40] = o[48] = o[56] = i[0] * (1 << P1); continue; }
+        if (!(rows >> 4)) IDCT_1D4(i[0], i[8], i[16], i[24], 1 << (CB - P1 - 1), a0, a1, a2, a3, a4, a5, a6, a7);
+        else IDCT_1D(i[0], i[8], i[16], i[24], i[32], i[40], i[48], i[56], 1 << (CB - P1 - 1), a0, a1, a2, a3, a4, a5, a6, a7);
+        o[0] = a0 >> (CB - P1); o[8] = a1 >> (CB - P1); o[16] = a2 >> (CB - P1); o[24] = a3 >> (CB - P1);
+        o[32] = a4 >> (CB - P1); o[40] = a5 >> (CB - P1); o[48] = a6 >> (CB - P1); o[56] = a7 >> (CB - P1);
+    }
+    for (r = 0; r < 8; r++, out += stride) {
+        const s32 *i = ws + 8 * r;
+        s32 a0, a1, a2, a3, a4, a5, a6, a7;
+        if (!right) IDCT_1D4(i[0], i[1], i[2], i[3], 1 << (sh - 1), a0, a1, a2, a3, a4, a5, a6, a7);
+        else IDCT_1D(i[0], i[1], i[2], i[3], i[4], i[5], i[6], i[7], 1 << (sh - 1), a0, a1, a2, a3, a4, a5, a6, a7);
+        ((u32 *)out)[0] = FOUR(SAT8(a0, 18), SAT8(a1, 18), SAT8(a2, 18), SAT8(a3, 18));
+        ((u32 *)out)[1] = FOUR(SAT8(a4, 18), SAT8(a5, 18), SAT8(a6, 18), SAT8(a7, 18));
+    }
+}
+_Static_assert(CB + P1 + 3 == 18, "SAT8's shifts");
+#endif
+
 static inline u8 clamp8(s32 v) { return (u8)(v < 0 ? 0 : v > 255 ? 255 : v); }
 
 /* blk (raster, dequantised) to 8 x 8 samples at out; rows: a bit per row holding a non-zero coefficient
@@ -541,10 +618,7 @@ int kh1_mvd_picture(const u8 *pkt, int n, int w, int h, u8 *y, int ystride, u8 *
     as = ac_short[ivf];
     al = ac_long[ivf];
     last_dc[0] = last_dc[1] = last_dc[2] = 128 << idp;
-    b.p = pkt + 16;
-    b.end = pkt + 16 + len;
-    b.buf = 0;
-    b.left = 0;
+    bits_start(&b, pkt + 16, len);
     for (my = 0; my < h; my += 16)
         for (mx = 0; mx < w; mx += 16) {
             bits_fill(&b);
@@ -558,9 +632,9 @@ int kh1_mvd_picture(const u8 *pkt, int n, int w, int h, u8 *y, int ystride, u8 *
                 bits_skip(&b, 1);
             for (k = 0; k < 6; k++) {
                 int cc = k < 4 ? 0 : k - 3, size, i = 0;
-                u32 v, rows = 1;
+                u32 v, rows = 1, cols = 1;
                 s32 dc, sum;
-                if (b.p > b.end + 4) return -3; /* read past the stream */
+                if (bits_over(&b)) return -3; /* read past the stream */
                 bits_fill(&b);
                 v = bits_peek(&b, 10);
                 size = dc_size[cc != 0][v];
@@ -610,7 +684,14 @@ int kh1_mvd_picture(const u8 *pkt, int n, int w, int h, u8 *y, int ystride, u8 *
                     blk[j] = (s16)level;
                     sum += level;
                     rows |= 1u << (j >> 3);
+                    cols |= 1u << (j & 7);
                 }
+#ifdef MVD_ARM6 /* (no mismatch control: a last coefficient of 1 is under a tenth of a grey level, and every picture is whole in itself) */
+                (void)sum;
+                idct_arm6(blk, rows, cols, k < 4 ? y + (my + (k >> 1) * 8) * ystride + mx + (k & 1) * 8 : (k == 4 ? cb : cr) + (my >> 1) * cstride + (mx >> 1), k < 4 ? ystride : cstride);
+                continue;
+#endif
+                (void)cols;
                 if (!(sum & 1)) { /* mismatch control */
                     blk[63] ^= 1;
                     rows |= 0x80;

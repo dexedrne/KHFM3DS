@@ -27,6 +27,12 @@ volatile u32 kh1_gsq_us_busy, kh1_gsq_us_wait, kh1_gsq_waits;
 
 #define PUBLISH 4096 /* words (16 KiB) put before the worker is told */
 #define SPINS 4000   /* polls before a side sleeps */
+#ifdef KH1_N3DS /* a side with nothing to do mixes some of the sound ahead first (host/n3ds/audio.c) */
+int kh1_n3ds_idle(int core);
+#define IDLE(core, c) while ((c) && kh1_n3ds_idle(core)) {}
+#else
+#define IDLE(core, c) ((void)0)
+#endif
 
 /* session 146: the ring and its two sides as a struct, so the recording queue (gsqueue.h's kh1_recq) is a second
  * one: its consumer is the GPU frame's thread, which sleeps on its own semaphore for either work */
@@ -172,7 +178,9 @@ static int thread_start(void) {
 #else
 #include <pthread.h>
 #include <semaphore.h>
+#ifndef KH1_N3DS /* unistd.h has it */
 int usleep(unsigned);
+#endif
 static void nap(void) { usleep(50); }
 static unsigned long wp_me(void) { return (unsigned long)pthread_self(); }
 static sem_t sem[2];
@@ -248,7 +256,12 @@ static int thread_start(void) {
 }
 #endif
 
+#ifdef KH1_N3DS /* (always there: a few hundred calls a picture, for the log) */
+unsigned kh1_n3ds_us(void);
+static u32 clock_us(void) { return kh1_n3ds_us(); }
+#else
 static u32 clock_us(void) { return kh1_vu1_clock ? kh1_vu1_clock() : 0; }
+#endif
 
 /* ---- 2026-11-13: waitprof (gsqueue.h): the threads' waits by reason, the queue waits' callers, the timeline ---- */
 int kh1_wp_on;
@@ -385,6 +398,9 @@ static void q_wake_producer(KH1Q *q) {
 /* session 147b: the GS worker's time by op function, for the Vita's watchdog (kh1_gsq_ops_take); the watchdog's
  * take races the worker's adds, so a window's numbers can be a few ops off */
 typedef struct { u32 fn, us, n; } KH1QOp;
+#if defined(__linux__)
+int kh1_pcprof_worker; /* (pcprof.c: this queue's thread is the one sampled) */
+#endif
 u32 kh1_gsq_cur_fn; /* 2026-12-18 (lkop2, 0.4.42): the GS queue's op running now (its function's address) */
 static KH1QOp ops[KH1_GSQ_OPS], rops[KH1_GSQ_OPS]; /* 2026-11-03: rops, the recording queue's (the GPU thread's) */
 static void op_add(KH1QOp *t, u32 fn, u32 us) {
@@ -434,6 +450,9 @@ static void q_run(KH1Q *q, u32 *t, u32 h, KH1QOp *prof, u32 *lcg) {
             if (prof == rops) kh1_recq_timed = timed ? ++rq_seq | 1 : 0; /* a new number each timed op */
             if (&kh1_gsmem_gsprov && kh1_gsmem_gsprov && q == &gsq) kh1_gsmem_prov_fn = op[0]; /* (gsprov: the stores' writer) */
             if (q == &gsq) kh1_gsq_cur_fn = op[0]; /* 2026-12-18 (lkop2, 0.4.42: pipes.c's lookups by op) */
+#if defined(__linux__)
+            if (kh1_pcprof_worker && q == &gsq) { extern unsigned long kh1_host_frame(void); extern void kh1_pcprof_gs(unsigned long); kh1_pcprof_gs(kh1_host_frame()); } /* (a test: KH1_HOST_PCPROF_GS) */
+#endif
             if (kh1_gsq_guard && q == &gsq) kh1_gsq_guard_fn((KH1GsqFn)(unsigned long)op[0], op + 4, op + 4 + pa, nqw); /* 2026-11-14 (objtex) */
             ((KH1GsqFn)(unsigned long)op[0])(op + 4, op + 4 + pa, nqw);
             if (prof == rops) kh1_recq_timed = 0;
@@ -443,6 +462,9 @@ static void q_run(KH1Q *q, u32 *t, u32 h, KH1QOp *prof, u32 *lcg) {
         STORE(q->tail, *t);
         q_wake_producer(q);
     }
+#ifdef KH1_N3DS
+    if (q == &gsq) kh1_gsq_cur_fn = 0; /* (nothing to run: host/n3ds/main.c's sampler) */
+#endif
 }
 
 /* 2026-11-12 (docs/native-plan.md "Stage 7: the GS ops on the game thread", config gsworker=2, host
@@ -509,6 +531,7 @@ static void q_wait_tail(KH1Q *q, u32 want) {
     q->want = want;
     q->waiting = 1;
     for (;;) {
+        IDLE(0, !q_reached(q, want));
         for (spin = 0; spin < SPINS && !q_reached(q, want); spin++) ;
         if (q_reached(q, want)) break;
         STORE(q->psleeps, 1);
@@ -819,6 +842,7 @@ static void gq_worker(void) {
     for (;;) {
         kh1_profile_cpu_tick(2);
         u32 spin, t0, h, i0 = kh1_wp_on ? clock_us() : 0;
+        IDLE(2, !gq_more(seen, rt, gt));
         for (spin = 0; spin < SPINS && !gq_more(seen, rt, gt); spin++) ;
         if (LOAD(gq_posted) != seen) {
             t0 = clock_us();
@@ -859,6 +883,9 @@ static void gq_worker(void) {
     }
 }
 
+#ifdef KH1_N3DS
+void kh1_gpuq_wake(void) { gq_sem_post(0); } /* the app closes: its thread looks round, and ends (host/n3ds/threads.c) */
+#endif
 /* returns once at most `left` jobs are posted and not yet ended */
 static void gq_wait_left(u32 left) {
     u32 spin, t0, ws = 0, t1;
@@ -867,6 +894,7 @@ static void gq_wait_left(u32 left) {
     kh1_gpuq_waits++;
     gq_waiting = 1;
     for (;;) {
+        IDLE(0, LOAD(gq_posted) - LOAD(gq_done) > left);
         for (spin = 0; spin < SPINS && LOAD(gq_posted) - LOAD(gq_done) > left; spin++) ;
         if (LOAD(gq_posted) - LOAD(gq_done) <= left) break;
         STORE(gq_waiter_sleeps, 1);

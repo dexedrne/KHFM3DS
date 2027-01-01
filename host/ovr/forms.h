@@ -11,6 +11,9 @@
 
 f32 cosf(f32);
 f32 sinf(f32);
+#ifdef KH1_N3DS
+void sincosf(f32, f32 *, f32 *);
+#endif
 
 /* KH1_OVR_BREAK=n (tests/host/ovr_test.c only): a deliberate fault in one form, which the test must catch:
  * 1 mtxmul's sum reassociated, 2 apply1's last two terms swapped, 3 p21's cosf / sinf memo trusting a slot without
@@ -32,6 +35,11 @@ f32 sinf(f32);
 
 /* ---- func_00162c5c (host/port/asm_c.c, the game's asm): row i of d = a applied to row i of b, every load before
  * a store (d may be a or b).  Each lane ((a0 x + a1 y) + a2 z) + a3 w, as PlatVu0Apply. */
+#if !defined(OVR_NEON) && defined(KH1_N3DS)
+extern int kh1_bone_fast; /* skel.c: 0 the forms of before (a comparison) */
+void sceVu0MulMatrix(f32 (*d)[4], f32 (*a)[4], f32 (*b)[4]); /* (host/n3ds/fast.S) */
+void kh1_mtx_apply1(f32 *d, f32 (*m)[4], const f32 *v);
+#endif
 OVR_INLINE void ovr_mtxmul(f32 (*d)[4], f32 (*a)[4], f32 (*b)[4]) {
 #ifdef OVR_NEON
     float32x4_t a0 = vld1q_f32(a[0]), a1 = vld1q_f32(a[1]), a2 = vld1q_f32(a[2]), a3 = vld1q_f32(a[3]);
@@ -55,6 +63,9 @@ OVR_INLINE void ovr_mtxmul(f32 (*d)[4], f32 (*a)[4], f32 (*b)[4]) {
 #else
     f32 ma[4][4], r[4][4];
     s32 i, j;
+#ifdef KH1_N3DS
+    if (kh1_bone_fast) { sceVu0MulMatrix(d, a, b); return; }
+#endif
     __builtin_memcpy(ma, a, sizeof(ma));
     for (i = 0; i < 4; i++) {
         f32 x = b[i][0], y = b[i][1], z = b[i][2], w = b[i][3];
@@ -78,6 +89,8 @@ OVR_INLINE void ovr_apply1(f32 *d, f32 (*m)[4], const f32 *v) {
     a = vmlaq_n_f32(a, vld1q_f32(m[2]), v[2]);
     vst1q_f32(d, vaddq_f32(a, vld1q_f32(m[3])));
 #endif
+#elif defined(KH1_N3DS)
+    kh1_mtx_apply1(d, m, v);
 #else
     f32 x = v[0], y = v[1], z = v[2], r[4];
     s32 j;
@@ -113,8 +126,12 @@ OVR_INLINE void ovr_cossin(f32 a, f32 *c, f32 *s) {
         return;
     }
     kh1_ovr_cs_n[1]++;
+#ifdef KH1_N3DS
+    sincosf(a, s, c); /* 2026-12-30: newlib's own two at once, the same steps and table as its cosf and sinf (the checks compare with those) */
+#else
     *c = cosf(a);
     *s = sinf(a);
+#endif
     kh1_ovr_cs[i].key = k.u;
     kh1_ovr_cs[i].c = *c;
     kh1_ovr_cs[i].s = *s;

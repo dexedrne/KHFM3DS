@@ -54,7 +54,7 @@
 #include "data/types/vm_rec.h"
 #include "platform/ovl.h"
 
-#ifdef KH1_VITA
+#if defined(KH1_VITA) || defined(KH1_N3DS) /* (the 3DS too: host/n3ds/pad.c) */
 /* session 137v: the Vita build links this file too, as config.txt's pad=FILE (host/vita/pad.c calls these
  * when a script is given; the Vita's frame count is main.c's, as the host's) */
 #define PlatDbcInit kh1_script_DbcInit
@@ -95,6 +95,7 @@ extern VmRec D_0038D170[]; /* the field's script VMs (src/vm/script_vm.c) */
 extern s32 D_0039A570;     /* how many */
 extern struct { s32 x0; u8 pad[12]; } D_00425C28[]; /* the card ports' state: 3 none (yet) */
 extern s32 D_006437DC;     /* the load screen's step (src/menu/loadmenu.c): 19 the slot list open */
+extern s32 D_0037A378;     /* the script VM's event bits (bit 1: an event runs) */
 extern s32 D_002BC07C;     /* the screen fade's level: 128 when done (dktitle.x func_00f228c8 case 27) */
 extern u8 kh1_memmap[];    /* the PS2 addresses from 0x6A0000 (host/port/memmap.c): the overlays' data */
 void func_00124d58(void *, void *, float, float);
@@ -224,8 +225,10 @@ int kh1_null_pad_load(const char *path) {
         {
             int j = i;
             if (word(s, &j, w, sizeof w) && (strcmp(w, "waitplayer") == 0 || strcmp(w, "waittitle") == 0 ||
-                                                      strcmp(w, "waitslots") == 0 || strcmp(w, "waitcard") == 0)) {
-                L.wait = strcmp(w, "waittitle") == 0 ? 2 : strcmp(w, "waitslots") == 0 ? 3 : strcmp(w, "waitcard") == 0 ? 4 : 1;
+                                                      strcmp(w, "waitslots") == 0 || strcmp(w, "waitcard") == 0 ||
+                                                      strcmp(w, "waitevent") == 0 || strcmp(w, "waitfree") == 0)) {
+                L.wait = strcmp(w, "waittitle") == 0 ? 2 : strcmp(w, "waitslots") == 0 ? 3 : strcmp(w, "waitcard") == 0 ? 4 :
+                         strcmp(w, "waitevent") == 0 ? 6 : strcmp(w, "waitfree") == 0 ? 7 : 1;
                 if (word(s, &j, w, sizeof w)) return fclose(f), bad(path, ln, "the wait steps take nothing after them", w) - 1;
                 for (k = 0; k < 4; k++) L.stick[k] = 128;
                 null_pad_lines = realloc(null_pad_lines, (n + 1) * sizeof *null_pad_lines);
@@ -340,6 +343,10 @@ static int waited(const NullPadLine *L) {
     const char *o;
     if (kind == 5) return *(const u32 *)(kh1_memmap + L->wa - 0x6A0000) == L->wv;
     if (kind == 1) return D_002E26A0[0] != 0;
+    /* 2026-12-29: an event runs (6), none does and there is a player (7): a route recorded without sound keeps its step with sound, whose
+     * scenes are longer.  Until the event starts the line before holds on (he walks on into it); until it ends CIRCLE is pressed now and then */
+    if (kind == 6) return (D_0037A378 & 2) != 0;
+    if (kind == 7) return !(D_0037A378 & 2) && D_002E26A0[0] != 0;
     if (kind == 3) return D_006437DC == 19;
     if (kind == 4) return D_00425C28[0].x0 != 3;
     o = PlatOvlCurrent();
@@ -354,7 +361,7 @@ static const NullPadLine *now(void) {
     unsigned long fr = kh1_host_frame();
     int lo = 0, hi;
     if (null_pad_n < 0) {
-#ifdef KH1_VITA
+#if defined(KH1_VITA) || defined(KH1_N3DS)
         const char *s = kh1_vita_pad_script;
 #else
         const char *s = getenv("KH1_HOST_PAD");
@@ -363,7 +370,7 @@ static const NullPadLine *now(void) {
         if (s && strcmp(s, "none") == 0)
             null_pad_none = 1;
         else if (s && *s && kh1_null_pad_load(s) < 0)
-#ifdef KH1_VITA
+#if defined(KH1_VITA) || defined(KH1_N3DS)
             null_pad_n = 0; /* the Vita's own controls (the log says why) */
 #else
             exit(2);
@@ -395,7 +402,7 @@ static const NullPadLine *now(void) {
     }
     if (lo && null_pad_lines[lo - 1].wait && !waited(&null_pad_lines[lo - 1])) {
         /* not there yet: the script's time stays at the wait line's frame */
-        static const char *const what[] = { "", "player", "title menu", "slot list", "card", "word" };
+        static const char *const what[] = { "", "player", "title menu", "slot list", "card", "word", "event", "event's end" };
         if (kh1_host_trace && waiting != lo)
             printf("kh1-host: pad waits for the %s from frame %lu\n", what[null_pad_lines[lo - 1].wait], kh1_host_frame());
         waiting = lo;
@@ -403,6 +410,25 @@ static const NullPadLine *now(void) {
     } else if (waiting > 0) {
         if (kh1_host_trace) printf("kh1-host: pad wait over at frame %lu\n", kh1_host_frame());
         waiting = -waiting; /* once a line: the next wait line has another index */
+    }
+    if (lo && null_pad_lines[lo - 1].wait >= 6) {
+        static NullPadLine tap;
+        const NullPadLine *L = &null_pad_lines[lo - 1];
+        const int still = !waited(L);
+        static unsigned long from;
+        static const NullPadLine *of;
+        if (still && of != L) of = L, from = kh1_host_frame();
+        if (still && L->wait == 7) {
+            tap = idle;
+            tap.buttons = kh1_host_frame() % 30 < 4 ? PAD_CIRCLE : 0;
+            return &tap;
+        }
+        while (lo && null_pad_lines[lo - 1].wait >= 6) lo--; /* (the line before goes on) */
+        if (still && lo && kh1_host_frame() - from > 120) { /* (a fight it comes after is not over: he strikes) */
+            tap = null_pad_lines[lo - 1];
+            tap.buttons = kh1_host_frame() % 30 < 4 ? PAD_CIRCLE : 0;
+            return &tap;
+        }
     }
     return lo ? &null_pad_lines[lo - 1] : &idle;
 }
@@ -681,14 +707,14 @@ int PlatPadRead(int socket, u8 *data) {
         int dx = (int)data[4] - 128, dy = (int)data[5] - 128;
         kh1_room_warp_stick(dx * dx + dy * dy > 40 * 40);
     }
-#ifndef KH1_VITA
+#if !defined(KH1_VITA) && !defined(KH1_N3DS)
     kh1_sceneskip_pad(data); /* KH1_HOST_SKIPSCENES=1: START skips a cutscene (host/port/sceneskip.c; the Vita's pad.c
                               * calls it after this) */
 #endif
     return 6;
 }
 int PlatVibSetActParam(int socket, int psize, u8 *profile, int dsize, void *data) { return 0; }
-#ifndef KH1_VITA
+#if !defined(KH1_VITA) && !defined(KH1_N3DS)
 /* the free camera (platform/pad.h): none on the host (its pad scripts turn the camera with L2 / R2) */
 int PlatCamStick(f32 *yaw, f32 *pitch) {
     *yaw = *pitch = 0.0f;

@@ -208,7 +208,13 @@ static u32 ndr_8_build(u32 (*ob)[4], u32 *why) {
 /* ---------------------------------------------------------------------------------------------- the check mode */
 /* the program's kicks while it runs (kh1_vu1_kick swapped for this), each GIF packet's qwords kept in order */
 #define NDR_CAP 8192
-static u32 ndr_cap[NDR_CAP][4], ndr_capn;
+static u32 ndr_capn;
+#ifdef KH1_N3DS /* (lazy.h) */
+static void *ndr_cap_lz;
+#define ndr_cap (*(u32 (*)[NDR_CAP][4])kh1_lazy(&ndr_cap_lz, sizeof(u32[NDR_CAP][4])))
+#else
+static u32 ndr_cap[NDR_CAP][4];
+#endif
 static void (*ndr_kick_sv)(const u32 *q, u32 nqw);
 static void ndr_kick(const u32 *q, u32 nqw) {
     u32 n = nqw < NDR_CAP - ndr_capn ? nqw : NDR_CAP - ndr_capn;
@@ -221,11 +227,19 @@ typedef struct {
     u32 st[3], rgba, x, y, z, f, adc, have_st;
 } NdrV;
 #define NDR_VMAX 2048
+#ifdef KH1_N3DS /* (lazy.h) */
+static void *ndr_out_lz, *ndr_fv_lz;
+#define ndr_out (*(NdrV (*)[NDR_VMAX])kh1_lazy(&ndr_out_lz, sizeof(NdrV[NDR_VMAX])))
+#define ndr_fv (*(NdrV (*)[NDR_VMAX])kh1_lazy(&ndr_fv_lz, sizeof(NdrV[NDR_VMAX])))
+#else
 static NdrV ndr_out[NDR_VMAX];
+#endif
 static u32 ndr_nout, ndr_fans; /* the strips' vertices, in order; the clipper's fans (TRIFAN packets) skipped */
 /* 2026-11-13 (P2 / P3's check, nd_23_check): the fans' vertices too, each fan's first and count */
 #define NDR_FMAX 256
+#ifndef KH1_N3DS
 static NdrV ndr_fv[NDR_VMAX];
+#endif
 static u32 ndr_nfv, ndr_f0[NDR_FMAX], ndr_fn[NDR_FMAX];
 /* the kicks' packed GIF data as vertices: REGS read per tag (ST 2, RGBAQ 1, XYZF2 4, XYZ2 5), the last ST and RGBAQ
  * before each XYZ; packets whose PRIM is a fan (the clippers' output) only counted */
@@ -777,6 +791,25 @@ static void nck_p1920(u32 num, const u32 (*ob)[4]) {
     }
 }
 
+/* P7's batch at top (its tag, then position, colour and ST a vertex): only the near plane cuts it, nothing in front of the eye is past the far one
+ * (nd3_near_only's rule, vu1_draw.h) */
+u32 kh1_vu1_ndr_chip; /* batches of it drawn whole across the near plane */
+static int ndr_near_only(void) {
+    u32 nv = mem[top & (DATA_QW - 1)][0] & 0x7FFF, j, k, i;
+    f32 zc[4], wc[4];
+    for (k = 0; k < 4; k++) {
+        zc[k] = fin(vf[13 + k][2]);
+        wc[k] = fin(vf[13 + k][3]);
+    }
+    for (j = 0, i = top + 1; j < nv; j++, i += 3) {
+        const u32 *p = mem[i & (DATA_QW - 1)];
+        f32 x = fin(p[0]), y = fin(p[1]), z = fin(p[2]);
+        f32 cz = ((zc[0] * x + zc[1] * y) + zc[2] * z) + zc[3], cw = ((wc[0] * x + wc[1] * y) + wc[2] * z) + wc[3];
+        if (cw > 0.0f && cz > cw) return 0;
+    }
+    return 1;
+}
+
 /* the payload of program num's batch at top into ob: its qwords, 0 to run the program; *tw P6's template word */
 static u32 ndr_build(u32 num, u32 (*ob)[4], u32 *tw, s32 *last) {
     u32 why = 0, n = 0, nrec = 0;
@@ -784,7 +817,16 @@ static u32 ndr_build(u32 num, u32 (*ob)[4], u32 *tw, s32 *last) {
     case 5: n = ndr_5_build(ob); break;
     case 6: n = ndr_6_build(ob, tw); break;
     case 7:
-        if ((n = nd_23_build(0, ob, 0, tw, &why)) != 0) { /* the PRIM P7 forces, on every record: z23_clip's (0.0.39)
+        n = nd_23_build(0, ob, 0, tw, &why);
+        if (!n && why == 1 && kh1_vu1_nd23_chip && ndr_near_only()) { /* (the 3DS: whole, and the chip cuts it: the light at the top of the Dive's glass
+                                                                        * stairs goes past the camera, and the program took 60 ms a picture over it) */
+            u32 w2 = 0;
+            nd3_whole = 2;
+            n = nd_23_build(0, ob, 0, tw, &w2);
+            nd3_whole = 0;
+            kh1_vu1_ndr_chip += n != 0;
+        }
+        if (n) { /* the PRIM P7 forces, on every record: z23_clip's (0.0.39)
                                                             * triangles after the strip copy the batch's own tag */
             u32 r, q = 2;
             for (r = 0; r < ob[0][1] && q < n; r++, q += 1 + 2 * ob[q][2]) ob[q][1] = 0x313E4000u;

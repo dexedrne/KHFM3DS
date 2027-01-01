@@ -41,6 +41,7 @@
  * statements on libvu0's calls.  With bit 15 each curve point and tangent, and each wm_00f37028 matrix, is compared with
  * the game's functions on the same inputs too.  KH1_HOST_WMCHECK=2 is the mutant: one lane's last bit is changed in each, so every
  * call that makes a matrix must differ. */
+#include "platform/lazy.h"
 #include "common.h"
 #include "ovr.h"
 #include "wv.h"
@@ -520,7 +521,14 @@ static void wo_init(void) {
 extern WoE wm_D_01067FE0[256];
 extern s32 wm_D_00FBB5C0, wm_D_00F9B2C0, wm_D_00F9B2C4, wm_D_00F9B2C8;
 typedef struct { WoS s[0x400]; WoE e[256]; u8 near[0x800]; s32 n, x[4]; } WoState;
+#ifdef KH1_N3DS /* (lazy.h) */
+static void *wo_a_lz;
+#define wo_a (*(WoState *)kh1_lazy(&wo_a_lz, sizeof(WoState)))
+static void *wo_b_lz;
+#define wo_b (*(WoState *)kh1_lazy(&wo_b_lz, sizeof(WoState)))
+#else
 static WoState wo_a, wo_b;
+#endif
 static void wo_keep(WoState *k) {
     memcpy(k->s, wm_D_00FDFFD8, sizeof k->s);
     memcpy(k->e, wm_D_01067FE0, sizeof k->e);
@@ -536,7 +544,12 @@ static void wo_put(const WoState *k) {
     wm_D_00FBB5C0 = k->x[0], wm_D_00F9B2C0 = k->x[1], wm_D_00F9B2C4 = k->x[2], wm_D_00F9B2C8 = k->x[3];
 }
 static void wo_pass_check(void) {
+#ifdef KH1_N3DS /* (lazy.h) */
+static void *mine_lz;
+#define mine (*(WoState *)kh1_lazy(&mine_lz, sizeof(WoState)))
+#else
     static WoState mine;
+#endif
     s32 i, n0;
     const char *what = 0;
     wo_keep(&wo_a);

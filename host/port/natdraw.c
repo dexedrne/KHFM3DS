@@ -596,6 +596,7 @@ struct KH1NatVb {
     u32 gnitem, gncb, gh[2];
     const u32 *gitem, *gblk;
     const u32 (*gkq)[4];
+    u16 un;   /* 2026-12-30: a map batch's corners as they are kept (weld) */
     u8 gmove; /* #207 (gumhome): a chain from this Gummi entry had a hit out of reach: its next chain from a home-0 copy */
 };
 static u32 vb_gen; /* 0.0.51: the last allocation's number */
@@ -603,6 +604,10 @@ static u32 vb_gen; /* 0.0.51: the last allocation's number */
  * was live and findable still is, with its allocation number (an entry is freed or its slot reused only after it
  * leaves the lookup), so kh1_natvb0_pinned would say yes for each */
 u32 kh1_natvb_unpins;
+#ifdef KH1_N3DS /* for an arena of a few MiB (host/n3ds/render.c) */
+#undef VB_ENTRIES
+#define VB_ENTRIES 4608 /* (Monstro's mouth has more than 3,072 pieces) */
+#endif
 static KH1NatVb vbe[VB_ENTRIES];
 static s32 vb_bucket[VB_BUCKETS];
 static u32 vb_head_e, vb_n;              /* the ring of entries: the oldest at vb_head_e, vb_n of them */
@@ -610,8 +615,10 @@ static u32 vb_cand[VB_CSETS][VB_CWAYS];
 static u8 vb_cnext[VB_CSETS];
 /* 1 when v (a candidate's key and hash, never 0) was seen before under key, which then forgets it; else it is kept (a
  * free way first, then the set's ways in turn) and 0 */
+int kh1_natvb_once; /* the map's own pieces are kept the first time (vu1_draw.h, a cell being recorded) */
 static int vb_seen(u32 key, u32 v) {
     u32 *s = vb_cand[key & (VB_CSETS - 1)], k;
+    if (kh1_natvb_once) return 1;
     if (!v) v = 1;
     for (k = 0; k < VB_CWAYS; k++)
         if (s[k] == v) {
@@ -626,6 +633,10 @@ static int vb_seen(u32 key, u32 v) {
     s[vb_cnext[key & (VB_CSETS - 1)]++ & (VB_CWAYS - 1)] = v;
     return 0;
 }
+#ifdef KH1_N3DS
+#undef VB_CPU_QW
+#define VB_CPU_QW 32768u
+#endif
 static u32 vb_cpu[VB_CPU_QW][4];
 typedef struct { u32 size, head, tail, used; } VbRing;
 static VbRing vr_gpu, vr_cpu;
@@ -773,7 +784,21 @@ void kh1_natvb_mirror_ready(void) {
         ixm_bytes = kh1_natvb_ixm ? kh1_natvb_bytes : 0;
     }
 }
+#ifdef KH1_N3DS /* the arena is the chip's to read through no cache of ours (host/n3ds/render.c) */
+void kh1_n3ds_flush(const void *p, u32 bytes);
+#endif
+#ifdef KH1_N3DS /* a call to the system is 12 us, so pieces that follow each other in the arena go together, before the picture that draws them ends */
+static u32 vf_lo, vf_hi;
+void kh1_natvb_flush(void) {
+    if (vf_hi > vf_lo) kh1_n3ds_flush(kh1_natvb_mem + vf_lo, vf_hi - vf_lo);
+    vf_lo = vf_hi = 0;
+}
+#endif
 static void vb_mirror(const KH1NatVb *e) {
+#ifdef KH1_N3DS
+    if (e->gpu_off != vf_hi) kh1_natvb_flush(), vf_lo = e->gpu_off;
+    vf_hi = e->gpu_off + (e->gpu_len <= vr_gpu.size - e->gpu_off ? e->gpu_len : vr_gpu.size - e->gpu_off);
+#endif
     kh1_natvb_ix_put((u32)((const u8 *)e->ix - kh1_natvb_mem), e->ix, e->ni * 2); /* (#505) */
     if (!kh1_natvb_ixm || !e->ni || (u32)((const u8 *)e->ix - kh1_natvb_mem) + e->ni * 2 > ixm_bytes) return;
     memcpy(kh1_natvb_ixm + ((const u8 *)e->ix - kh1_natvb_mem), e->ix, e->ni * 2);
@@ -782,6 +807,13 @@ static void vb_mirror(const KH1NatVb *e) {
  * (its entries' bytes may then be another entry's).  The GPU thread keeps joined index lists across frames; a list
  * whose runs' memory lies in pages none of whose counts moved since it was made still reads the same entries */
 volatile u32 kh1_natvb_page_epoch[KH1_NATVB_PAGES];
+/* 2026-12-30 (cmdbuf.c jc_stands): one more each time any of the counts above moved, after them (the game's thread alone writes both): while it stands
+ * still every sum over them does too */
+volatile u32 kh1_natvb_frees;
+void kh1_natvb_freed(void) {
+    __sync_synchronize();
+    kh1_natvb_frees++;
+}
 /* #250: the counts handed to the recording in the game's order (the host's threaded runs).  The game thread bumps the
  * counts above (here, natmap.c gpu_reset, natobj.c no_res_reset) and the recording thread read them live (cmdbuf.c
  * jc_psum), so when a recording saw a bump depended on how far that thread lagged: with natvb's ring full
@@ -836,12 +868,14 @@ static void vb_pages_freed(u32 off, u32 len) {
     if (!sz || !len) return;
     q = (off + len - 1) / sz;
     for (p = off / sz; p <= q && p < KH1_NATVB_PAGES; p++) kh1_natvb_page_epoch[p]++;
+    kh1_natvb_freed();
     __sync_synchronize();
     kh1_natvb_epoch_hand(); /* (#250) */
 }
 void kh1_natvb_reset(void) {
     u32 i;
     for (i = 0; i < KH1_NATVB_PAGES; i++) kh1_natvb_page_epoch[i]++; /* (0.0.55: every page's memory is free again) */
+    kh1_natvb_freed();
     kh1_natvb_epoch_hand(); /* (#250) */
     kh1_natvb_map_drops++; /* (0.0.63) */
     kh1_natvb_mirror_ready();
@@ -1109,8 +1143,18 @@ static void vb_hash(const KH1NatVb *e, const u32 *src, u32 step, u32 *out) {
 /* 2026-11-07 (natcall=2, host/null/dmawalk.c's check mode): 1 during a dry pass, which must leave the cache as it found it
  * (no entry made, dropped or marked, no count) */
 int kh1_natvb_dry;
+/* 2026-12-29 (the 3DS port; kh1_natvb_bydraw, its renderer sets it): a rigid part's colour and fog (one each for the whole run: P10,
+ * P11, P15, P18, and P13's) are neither in its entry's key nor in its vertices but the draw's (cmdbuf.h kh1_cmd_by): a character or an
+ * enemy that moves changes its fog every few pictures, and each change made every one of its parts anew: 30 to 90 entries a picture in
+ * Halloween Town, which pushed the map's out as well.  kh1_natvb_by: what the last lookup or key test was asked with, for the payload */
+int kh1_natvb_bydraw;
+static u32 vb_by[2];
+#define VB_BYD(prog) (kh1_natvb_bydraw && ((prog) == 10 || (prog) == 11 || (prog) == 13 || (prog) == 15 || (prog) == 18))
 KH1NatVb *kh1_natvb_find(const u32 *src, u32 lim, u32 prog, u32 rgba, u32 f, u32 flags) {
     s32 i;
+    vb_by[0] = rgba;
+    vb_by[1] = f;
+    if (VB_BYD(prog)) rgba = f = 0;
     if (!vb_ready || vb_mem_was != kh1_natvb_mem) kh1_natvb_reset();
     if (!vb_ready) return 0;
     for (i = vb_bucket[vb_key(src, lim, prog, rgba, f, flags) & (VB_BUCKETS - 1)]; i >= 0; i = vbe[i].next) {
@@ -1141,6 +1185,9 @@ int kh1_natvb_same(KH1NatVb *e, const u32 *src) {
 /* 2026-11-11 (natonepin, vu1.c kh1_vu1_bdraw): kh1_natvb_still in two halves, the entry's key (live, findable, the same
  * key: no word of the packet read) and its words' hash */
 int kh1_natvb_still_key(const KH1NatVb *e, const u32 *src, u32 lim, u32 prog, u32 rgba, u32 f, u32 flags) {
+    vb_by[0] = rgba;
+    vb_by[1] = f;
+    if (VB_BYD(prog)) rgba = f = 0;
     return vb_ready && vb_mem_was == kh1_natvb_mem && e->live && e->inmap && e->src == src && e->lim == lim &&
            e->prog == prog && e->rgba == rgba && e->f == f && e->flags == flags;
 }
@@ -1183,6 +1230,7 @@ int kh1_natvb_still_why(const KH1NatVb *e, const u32 *src, u32 lim, u32 prog, u3
     if (!vb_ready || vb_mem_was != kh1_natvb_mem) return 1;
     if (!e->live) return 2;
     if (!e->inmap) return 3;
+    if (VB_BYD(prog)) rgba = f = 0;
     return e->src != src ? 4 : e->lim != lim ? 5 : e->prog != prog ? 6 : e->rgba != rgba ? 7 : e->f != f ? 8 : e->flags != flags ? 9 : 0;
 }
 int kh1_natvb_still_words(const KH1NatVb *e, const u32 *src) {
@@ -1223,8 +1271,8 @@ u32 kh1_natvb_payload(KH1NatVb *e, const u32 *src, const u32 *const *mats_reg, u
     ob[0][1] = e->nrec;
     ob[0][2] = e->nmat;
     ob[0][3] = rq;
-    ob[1][0] = e->rgba;
-    ob[1][1] = e->f;
+    ob[1][0] = VB_BYD(e->prog) ? vb_by[0] : e->rgba;
+    ob[1][1] = VB_BYD(e->prog) ? vb_by[1] : e->f;
     ob[1][2] = e->flags & 1;
     ob[1][3] = e->flags >> 1 & 1;
     for (i = 0; i < 3; i++) last[i] = e->last[i];
@@ -1243,6 +1291,7 @@ static void vb_learn(const u32 *src, u32 lim, u32 prog, u32 flags, const u32 *pa
     u16 *ix;
     KH1GpuVert *v;
     if (!vb_ready || !nrec || !nmat || kh1_natvb_dry) return;
+    if (VB_BYD(prog)) rgba = f = 0;
     /* seen twice (the same key and words) before an entry is made: a colour that changes every frame makes none */
     key = vb_key(src, lim, prog, rgba, f, flags);
     tmp.nmat = nmat;
@@ -1361,6 +1410,7 @@ int kh1_natvb_cand13(const u32 *src, u32 lim, u32 rgba, u32 f, u32 flags, const 
     u32 key;
     KH1NatVb tmp;
     if (!vb_ready || kh1_natvb_dry) return 0;
+    if (VB_BYD(13)) rgba = f = 0; /* (as the lookup asks) */
     key = vb_key(src, lim, 13, rgba, f, flags);
     tmp.skip = (s16 *)skip;
     tmp.nskip = nskip;
@@ -1433,18 +1483,167 @@ static void put_sk_all(u8 *o, const u32 *w, u32 fm, u32 home, u32 rgba, u32 f, u
     }
 }
 static u32 sk_size(u32 fm) {
+#ifdef KH1_N3DS
+    if (fm) return KH1_VTX_SKP_STRIDE;
+#endif
     return fm == KH1_NAT_SK5 ? (u32)sizeof(KH1GpuVertSk5) : fm == 2 ? (u32)sizeof(KH1GpuVertSk4)
            : fm ? (u32)sizeof(KH1GpuVertSk) : (u32)sizeof(KH1GpuVert);
 }
 
+#ifdef KH1_N3DS
+/* 2026-12-29: a kept skin as the 3DS bends it (host/n3ds/gpu.c skin16).  Its processor reads the bones' places from main memory every picture, and that was
+ * what a close-up cost: 52 to 104 bytes a corner, five places in each, when seven corners in ten hang on one bone and three in ten are another's place
+ * again.  So an entry is: its corners, 16 bytes each and the chip's to read (S, T, Q; the corner's number and how many there are), then words:
+ *   0xB0C00000 | points; boxes | runs << 16; where the corners' points are (words from here); points of the last kind | every Q is 1 << 16 | flag << 24
+ *   the boxes, 7 words each: a bone, the middle and half size of its points' places (host/n3ds/gpu.c beside)
+ *   the runs, points on one bone: the bone | how many << 16, then x, y, z each
+ *   the rest: bones | bone << 3 | bone << 9 ..; (five: the fifth, a word); then x, y, z, w for each, their weights 1 together
+ *   each corner's point, a byte */
+#define SKP_V 256u
+typedef struct { f32 p[5][4]; u8 b[5], n, pad[2]; s16 next, at; } SkPt;
+static u32 *skp; /* (28 KiB, with the first skin) */
+static SkPt *skp_pt;
+static u32 skp_make(const u32 *d, u32 nrec, u32 home, u32 nv, u32 lin) { /* its words, 0: not one of these */
+    static u8 px[SKP_V];
+    static s16 head[64];
+    f32 lo[64][3], hi[64][3];
+    u64 has = 0;
+    u32 c = 0, u = 0, r, j, b, k, nrun = 0, nbox = 0, nmul = 0, order = 0, *o, *cnt, boxes = 1, plain = 1u << 16; /* (every Q 1: the short program will do) */
+    if (!skp && !(skp = (u32 *)malloc((SKP_V * 26 + 64 * 7 + 64) * 4))) return 0;
+    if (!skp_pt && !(skp_pt = (SkPt *)malloc(SKP_V * sizeof *skp_pt))) return 0;
+    memset(head, -1, sizeof head);
+    for (r = 0; r < nrec; r++) {
+        u32 n = d[2];
+        const u32 *w = d + 4;
+        for (j = 0; j < n; j++, c++, w += KH1_NAT_ALLB_VQ * 4) {
+            SkPt t;
+            f32 sum = 0;
+            u32 h;
+            memset(&t, 0, sizeof t);
+            memcpy(skp + c * 4, w, 12);
+            if (w[2] != 0x3F800000u) plain = 0;
+            skp[c * 4 + 3] = c | nv << 16;
+            for (b = 0; b < KH1_NAT_ALLB_BONES; b++) {
+                u32 m = KH1_NAT_ALLB_MI(w[3], b);
+                f32 p[4];
+                memcpy(p, w + 4 + b * 4, 16);
+                if (p[3] == 0 || (b && m == KH1_NAT_ALLB_NONE)) continue;
+                if (m == KH1_NAT_ALLB_NONE) m = 0;
+                memcpy(t.p[t.n], p, 16);
+                t.b[t.n++] = (u8)(m + home);
+                /* 2026-12-31 (a hole between Donald's eyes when he frowns): a corner of six bones and more has its fifth and on in one slot, worked out at
+                 * the draw, that stands for their whole share: (0, 0, 0, 1) here is no weight of 1.  Counted as one, the corner was drawn in towards its
+                 * first bone, behind the eye */
+                if (b == 4 && p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] == 1.0f) sum = 1.0f;
+                else sum += p[3];
+            }
+            if (!t.n) { /* (no weight at all: as it stands) */
+                u32 m = KH1_NAT_ALLB_MI(w[3], 0);
+                memcpy(t.p[0], w + 4, 16);
+                t.b[0] = (u8)((m == KH1_NAT_ALLB_NONE ? 0 : m) + home);
+                t.n = 1;
+            } else if (sum > 0 && sum != 1.0f) for (b = 0; b < t.n; b++) for (k = 0; k < 4; k++) t.p[b][k] /= sum; /* (the same place: what is divided by its w at the end) */
+            if (t.n == 1 && t.p[0][3] > 0) t.p[0][3] = 1.0f;
+            memcpy(&h, &t.p[0][0], 4);
+            { u32 g; memcpy(&g, &t.p[0][1], 4); h ^= g >> 5; memcpy(&g, &t.p[0][2], 4); h ^= g >> 11; }
+            h = (h ^ h >> 13 ^ h >> 20) & 63;
+            for (k = 0; k < 5; k++) if (t.b[k] > 63) return 0;
+            {
+                s16 x;
+                for (x = head[h]; x >= 0; x = skp_pt[x].next)
+                    if (!memcmp(&skp_pt[x], &t, sizeof t.p + 6)) break;
+                if (x < 0) {
+                    x = (s16)u++;
+                    t.next = head[h];
+                    skp_pt[x] = t;
+                    head[h] = x;
+                    for (b = 0; b < t.n; b++) {
+                        const u32 m = t.b[b];
+                        const f32 q = t.p[b][3];
+                        if (!(q > 0)) { boxes = 0; continue; } /* (no mean then: never left out) */
+                        for (k = 0; k < 3; k++) {
+                            const f32 v = t.p[b][k] / q;
+                            if (!(has >> m & 1) || v < lo[m][k]) lo[m][k] = v;
+                            if (!(has >> m & 1) || v > hi[m][k]) hi[m][k] = v;
+                        }
+                        has |= 1ull << m;
+                    }
+                }
+                px[c] = (u8)x;
+            }
+        }
+        d += 4 + n * KH1_NAT_ALLB_VQ * 4;
+    }
+    o = skp + nv * 4 + 4;
+    if (boxes) for (b = 0; b < 64; b++) if (has >> b & 1) {
+        f32 q[6];
+        for (k = 0; k < 3; k++) { q[k] = (hi[b][k] + lo[b][k]) * 0.5f; q[3 + k] = (hi[b][k] - lo[b][k]) * 0.5f; }
+        *o++ = b;
+        memcpy(o, q, 24);
+        o += 6;
+        nbox++;
+    }
+    for (b = 0; b < 64; b++) { /* the ones on one bone, a bone at a time */
+        cnt = 0;
+        for (k = 0; k < u; k++) {
+            SkPt *t = &skp_pt[k];
+            if (t->n != 1 || t->b[0] != b || t->p[0][3] != 1.0f) continue;
+            if (!cnt) { cnt = o++; *cnt = b; nrun++; }
+            *cnt += 1u << 16;
+            memcpy(o, t->p[0], 12);
+            o += 3;
+            t->at = (s16)order++;
+        }
+    }
+    for (k = 0; k < u; k++) {
+        SkPt *t = &skp_pt[k];
+        if (t->n == 1 && t->p[0][3] == 1.0f) continue;
+        *o++ = t->n | (u32)t->b[0] << 3 | (u32)t->b[1] << 9 | (u32)t->b[2] << 15 | (u32)t->b[3] << 21;
+        if (t->n == 5) *o++ = t->b[4];
+        memcpy(o, t->p, t->n * 16);
+        o += t->n * 4;
+        t->at = (s16)order++;
+        nmul++;
+    }
+    skp[nv * 4] = 0xB0C00000u | u;
+    skp[nv * 4 + 1] = nbox | nrun << 16;
+    skp[nv * 4 + 2] = (u32)(o - (skp + nv * 4));
+    skp[nv * 4 + 3] = nmul | plain | lin << 24;
+    for (c = 0; c < nv; c++) ((u8 *)o)[c] = (u8)skp_pt[px[c]].at;
+    return (u32)(o - skp) + (nv + 3) / 4;
+}
+/* the same from five-bone corners (natobj.c's meshes, their matrix numbers from 0): at most SKP_V of them; its words' number, *out where they are */
+u32 kh1_skp_make5(const KH1GpuVertSk5 *v, u32 nv, u32 lin, const u32 **out) {
+    static u32 *alt;
+    u32 i, b, *w, n;
+    if (!nv || nv > SKP_V || (!alt && !(alt = (u32 *)malloc((4 + SKP_V * KH1_NAT_ALLB_VQ * 4) * 4)))) return 0;
+    alt[0] = alt[1] = alt[3] = 0;
+    alt[2] = nv;
+    for (i = 0, w = alt + 4; i < nv; i++, v++, w += KH1_NAT_ALLB_VQ * 4) {
+        const f32 *p[5] = { &v->x, &v->x2, &v->x3, &v->x4, &v->x5 };
+        const u32 mi[5] = { v->mi & 63u, v->mi2, v->mi3, v->mi4, v->mi5 };
+        memcpy(w, &v->s, 12);
+        w[3] = 0;
+        for (b = 0; b < 5; b++) {
+            memcpy(w + 4 + b * 4, p[b], 16);
+            if (mi[b] >= KH1_NAT_ALLB_NONE) return 0;
+            w[3] |= (b && p[b][3] == 0 ? KH1_NAT_ALLB_NONE : mi[b]) << b * 6;
+        }
+    }
+    n = skp_make(alt, 1, 0, nv, lin);
+    *out = skp;
+    return n;
+}
+#endif
 void kh1_natvb_learn13sk(const u32 *src, u32 lim, u32 flags, const u32 *all, const s16 *msrc, const s16 *skip, u32 nskip,
                          const s32 *x13, u32 fm) {
-    u32 nrec = all[1], nmat = all[2], rgba = all[4], f = all[5], r, j, nv = 0, ni = 0, key, gl, cl, b, vs = sk_size(fm), voff;
+    u32 nrec = all[1], nmat = all[2], rgba = all[4], f = all[5], r, j, nv = 0, ni = 0, key, gl, cl, b, vs = sk_size(fm), voff, skw = 0;
     const u32 *d = all + 8;
     KH1NatVb *e;
     u16 *ix;
     u8 *v;
     if (!vb_ready || !nrec || !nmat || !(fm == 1 || fm == 2 || fm == KH1_NAT_SK5)) return;
+    if (VB_BYD(13)) rgba = f = 0; /* (the draw's: kh1_natvb_bydraw.  Without this no kept one was ever found again on the 3DS: 2026-12-29) */
     for (r = 0; r < nrec; r++) {
         u32 n = d[2];
         nv += n;
@@ -1462,6 +1661,14 @@ void kh1_natvb_learn13sk(const u32 *src, u32 lim, u32 flags, const u32 *all, con
         return;
     }
     gl = (vs + nv * vs + ni * 2 + 31) & ~31u; /* (room to start the vertices at a multiple of vs) */
+#ifdef KH1_N3DS
+    if (!VB_BYD(13) || nv > SKP_V || !(b = skp_make(all + 8, nrec, kh1_natvb_home && vb_home_next + nmat <= kh1_nat_mats ? vb_home_next : 0, nv, KH1_NAT_LIN))) {
+        kh1_natvb_big++;
+        return;
+    }
+    skw = b;
+    gl = (vs + skw * 4 + ni * 2 + 31) & ~31u;
+#endif
     cl = nrec * 2 + ((nmat + nskip) * 2 + 15) / 16;
     e = vb_alloc(gl, cl);
     if (!e) return;
@@ -1482,6 +1689,10 @@ void kh1_natvb_learn13sk(const u32 *src, u32 lim, u32 flags, const u32 *all, con
     voff = (e->gpu_off + vs - 1) / vs * vs;
     e->v = (KH1GpuVert *)(void *)(v = kh1_natvb_mem + voff);
     e->ix = ix = (u16 *)(void *)(kh1_natvb_mem + voff + nv * vs);
+#ifdef KH1_N3DS
+    memcpy(v, skp, skw * 4);
+    e->ix = ix = (u16 *)(void *)(v + skw * 4);
+#endif
     e->stub = &vb_cpu[e->cpu_off];
     e->msrc = (s16 *)(void *)&vb_cpu[e->cpu_off + nrec * 2];
     memcpy(e->msrc, msrc, nmat * 2);
@@ -1491,16 +1702,21 @@ void kh1_natvb_learn13sk(const u32 *src, u32 lim, u32 flags, const u32 *all, con
     for (j = 0; j < KH1_NATVB_X13; j++) e->x13[j] = x13[j];
     vb_hash(e, src, 1, e->hf);
     vb_hash(e, src, 8, e->hs);
+    (void)skw;
     d = all + 8;
     nv = ni = 0;
     for (r = 0; r < nrec; r++) {
         u32 n = d[2], par = d[3], i0 = ni;
         const u32 *w = d + 4;
         u8 t[sizeof(KH1GpuVertSk5)];
+#ifndef KH1_N3DS
         for (j = 0; j < n; j++) {
             put_sk_all(t, w + j * KH1_NAT_ALLB_VQ * 4, fm, e->home, rgba, f, KH1_NAT_LIN);
             memcpy(v + (nv + j) * vs, t, vs); /* one store pass into GPU memory */
         }
+#else
+        (void)t; (void)w; (void)put_sk_all;
+#endif
         for (j = 2; j < n; j++) { /* (P13 has no ADC vertex: every triangle of the strip, in kh1_nat_tris's winding) */
             if ((par + j) & 1) {
                 ix[ni] = (u16)(nv + j - 2);
@@ -1540,6 +1756,9 @@ int kh1_natvb_check13sk(const KH1NatVb *e, const u32 *all) {
     const u32 *d = all + 8;
     u32 r, j, k, n = 0, vs = sk_size(e->sk), nv = 0;
     const u8 *v = (const u8 *)e->v;
+#ifdef KH1_N3DS
+    return 1; /* (another form: skp_make) */
+#endif
     if (!e->sk || all[1] != e->nrec || all[2] != e->nmat || all[4] != e->rgba || all[5] != e->f) return 0;
     for (r = 0; r < all[1]; r++) {
         u32 cnt = d[2], par = d[3];
@@ -1950,7 +2169,49 @@ static u32 vb0_kind(u32 fw) {
     return !fl ? 0 : fl & 0x20 ? 1 : 2;
 }
 
+/* 2026-12-30 (KH1_HOST_NATWELD): a map batch's corners alike to the byte are one.  The map is squares, each with four corners of its own, so the chip
+ * worked out 1.93 of them a triangle at Destiny Islands (a sheet of squares needs about one), and the console says it is corners that cost it: 8,192
+ * triangles with three each took 2.2 ms, with one each 0.8.  The triangles, their order and every value are what they were.  to: a corner's new place;
+ * how many there are.  (e->nv stays the batch's own count, by which it is found) */
+#ifdef KH1_N3DS
+int kh1_natvb_weld = 1;
+#else
+int kh1_natvb_weld;
+#endif
+u32 kh1_natvb_welded[2]; /* corners before, after */
+static KH1GpuVert weld_v[VB_MAX_V];
+static u16 weld_to[VB_MAX_V];
+static u32 weld(u32 nv) {
+    static u16 at[256], own[VB_MAX_V]; /* 1 + the last corner kept with that sum; the one kept before it */
+    u32 i, n = 0;
+#ifdef KH1_N3DS
+    static int asked;
+    if (!asked) { const char *s = getenv("KH1_HOST_NATWELD"); asked = 1; if (s) kh1_natvb_weld = atoi(s); }
+#endif
+    if (kh1_natvb_weld) memset(at, 0, sizeof at);
+    for (i = 0; i < nv; i++) {
+        const u32 *a = (const u32 *)(const void *)&weld_v[i];
+        u32 h = 0, k = 0;
+        if (kh1_natvb_weld) {
+            h = (a[0] * 0x9E3779B1u ^ a[1] * 0x85EBCA6Bu ^ a[2] * 0xC2B2AE35u ^ a[3] * 0x27D4EB2Fu ^ a[4]) * 0x9E3779B1u >> 24;
+            for (k = at[h]; k; k = own[k - 1]) {
+                const u32 *b = (const u32 *)(const void *)&weld_v[k - 1];
+                if (a[0] == b[0] && a[2] == b[2] && !memcmp(a, b, sizeof(KH1GpuVert))) break;
+            }
+        }
+        if (k) { weld_to[i] = (u16)(k - 1); continue; }
+        if (n != i) weld_v[n] = weld_v[i];
+        own[n] = at[h];
+        weld_to[i] = (u16)n++;
+        at[h] = (u16)n;
+    }
+    kh1_natvb_welded[0] += nv;
+    kh1_natvb_welded[1] += n;
+    return n;
+}
+
 void kh1_natvb0_learn(const u32 *const *w, u32 nv, u32 prog, const u32 *sc, u32 f, u32 fmt, const u32 *pay) {
+    u32 un;
     u32 key, gl, b, j, nc = 0, nd = 0, sh = vb0_sch(sc), pg = VB0_PROG | prog, hf[2];
     const u32 *v = pay + 12;
     KH1NatVb *e;
@@ -1971,7 +2232,9 @@ void kh1_natvb0_learn(const u32 *const *w, u32 nv, u32 prog, const u32 *sc, u32 
         kh1_natvb_big++;
         return;
     }
-    gl = (nv * 32 + (nc + nd) * 2 + 31) & ~31u;
+    for (j = 0; j < nv; j++) put0(&weld_v[j], v + j * 8, f);
+    un = weld(nv);
+    gl = (un * 32 + (nc + nd) * 2 + 31) & ~31u;
     e = vb_alloc(gl, 2);
     if (!e) return;
     e->src = w[1];
@@ -1990,7 +2253,7 @@ void kh1_natvb0_learn(const u32 *const *w, u32 nv, u32 prog, const u32 *sc, u32 
     e->home = 0;
     e->last[0] = e->last[1] = e->last[2] = -1;
     e->v = gv = (KH1GpuVert *)(void *)(kh1_natvb_mem + e->gpu_off);
-    e->ix = ix = (u16 *)(void *)(kh1_natvb_mem + e->gpu_off + nv * 32);
+    e->ix = ix = (u16 *)(void *)(kh1_natvb_mem + e->gpu_off + un * 32);
     e->stub = &vb_cpu[e->cpu_off];
     e->msrc = 0;
     e->skip = 0; /* (natvb13's fields: vb0_hash is this entry's) */
@@ -1999,10 +2262,7 @@ void kh1_natvb0_learn(const u32 *const *w, u32 nv, u32 prog, const u32 *sc, u32 
     e->hf[1] = hf[1];
     vb0_hash(w, nv, fmt, 8, e->hs);
     for (j = 0; j < nv; j++) {
-        KH1GpuVert t;
         f32 x = nf(v[j * 8]), y = nf(v[j * 8 + 1]), z = nf(v[j * 8 + 2]);
-        put0(&t, v + j * 8, f);
-        memcpy(&gv[j], &t, sizeof t); /* one store pass into GPU memory */
         /* 2026-11-10 (vu1_draw.h natp0near): the bounds, as natvb3's, for the near-plane test of each hit */
         if (!j || x < e->box[0]) e->box[0] = x;
         if (!j || y < e->box[1]) e->box[1] = y;
@@ -2015,19 +2275,21 @@ void kh1_natvb0_learn(const u32 *const *w, u32 nv, u32 prog, const u32 *sc, u32 
     for (j = 2; j < nv; j++) { /* the culled list: kh1_nat_tris0's culled 1, in its order */
         u32 fw = v[j * 8 + 3];
         if (vb0_kind(fw) != 1) continue;
-        ix[nc] = (u16)(fw >> 31 ? j - 2 : j - 1);
-        ix[nc + 1] = (u16)(fw >> 31 ? j - 1 : j - 2);
-        ix[nc + 2] = (u16)j;
+        ix[nc] = weld_to[fw >> 31 ? j - 2 : j - 1];
+        ix[nc + 1] = weld_to[fw >> 31 ? j - 1 : j - 2];
+        ix[nc + 2] = weld_to[j];
         nc += 3;
     }
     nd = 0;
     for (j = 2; j < nv; j++) { /* then the double-sided one */
         if (vb0_kind(v[j * 8 + 3]) != 2) continue;
-        ix[nc + nd] = (u16)(j - 2);
-        ix[nc + nd + 1] = (u16)(j - 1);
-        ix[nc + nd + 2] = (u16)j;
+        ix[nc + nd] = weld_to[j - 2];
+        ix[nc + nd + 1] = weld_to[j - 1];
+        ix[nc + nd + 2] = weld_to[j];
         nd += 3;
     }
+    memcpy(gv, weld_v, un * sizeof *gv); /* one store pass into GPU memory */
+    e->un = (u16)un;
     e->nv = nv;
     e->ni = nc + nd;
     e->stub[0][0] = pay[8];
@@ -2106,7 +2368,7 @@ static void put3(KH1GpuVert *o, const u32 *v, const u32 *st, u32 fl) {
 
 void kh1_natvb3_learn(const u32 *const *w, u32 nv, u32 prog, const u32 *sc, u32 fmt, const u32 *pay, const u32 (*st)[2],
                       const u8 *fl) {
-    u32 key, gl, b, j, nc = 0, nd = 0, sh = vb0_sch(sc), pg = VB0_PROG | prog, hf[2];
+    u32 un, key, gl, b, j, nc = 0, nd = 0, sh = vb0_sch(sc), pg = VB0_PROG | prog, hf[2];
     const u32 *v = pay + 12;
     KH1NatVb *e;
     KH1GpuVert *gv;
@@ -2131,7 +2393,9 @@ void kh1_natvb3_learn(const u32 *const *w, u32 nv, u32 prog, const u32 *sc, u32 
         kh1_natvb_big++;
         return;
     }
-    gl = (nv * 32 + (nc + nd) * 2 + 31) & ~31u;
+    for (j = 0; j < nv; j++) put3(&weld_v[j], v + j * 8, st[j], fl[j]);
+    un = weld(nv);
+    gl = (un * 32 + (nc + nd) * 2 + 31) & ~31u;
     e = vb_alloc(gl, 2);
     if (!e) return;
     e->src = w[1];
@@ -2151,7 +2415,7 @@ void kh1_natvb3_learn(const u32 *const *w, u32 nv, u32 prog, const u32 *sc, u32 
     e->sk = 4;
     e->last[0] = e->last[1] = e->last[2] = -1;
     e->v = gv = (KH1GpuVert *)(void *)(kh1_natvb_mem + e->gpu_off);
-    e->ix = ix = (u16 *)(void *)(kh1_natvb_mem + e->gpu_off + nv * 32);
+    e->ix = ix = (u16 *)(void *)(kh1_natvb_mem + e->gpu_off + un * 32);
     e->stub = &vb_cpu[e->cpu_off];
     e->msrc = 0;
     e->skip = 0;
@@ -2160,10 +2424,7 @@ void kh1_natvb3_learn(const u32 *const *w, u32 nv, u32 prog, const u32 *sc, u32 
     e->hf[1] = hf[1];
     vb0_hash(w, nv, fmt, 8, e->hs);
     for (j = 0; j < nv; j++) {
-        KH1GpuVert t;
         f32 x = nf(v[j * 8]), y = nf(v[j * 8 + 1]), z = nf(v[j * 8 + 2]);
-        put3(&t, v + j * 8, st[j], fl[j]);
-        memcpy(&gv[j], &t, sizeof t); /* one store pass into GPU memory */
         if (!j || x < e->box[0]) e->box[0] = x;
         if (!j || y < e->box[1]) e->box[1] = y;
         if (!j || z < e->box[2]) e->box[2] = z;
@@ -2175,19 +2436,21 @@ void kh1_natvb3_learn(const u32 *const *w, u32 nv, u32 prog, const u32 *sc, u32 
     for (j = 2; j < nv; j++) { /* the culled list, then the double-sided one: kh1_natvb0_learn's */
         u32 fw = v[j * 8 + 3];
         if (vb0_kind(fw) != 1) continue;
-        ix[nc] = (u16)(fw >> 31 ? j - 2 : j - 1);
-        ix[nc + 1] = (u16)(fw >> 31 ? j - 1 : j - 2);
-        ix[nc + 2] = (u16)j;
+        ix[nc] = weld_to[fw >> 31 ? j - 2 : j - 1];
+        ix[nc + 1] = weld_to[fw >> 31 ? j - 1 : j - 2];
+        ix[nc + 2] = weld_to[j];
         nc += 3;
     }
     nd = 0;
     for (j = 2; j < nv; j++) {
         if (vb0_kind(v[j * 8 + 3]) != 2) continue;
-        ix[nc + nd] = (u16)(j - 2);
-        ix[nc + nd + 1] = (u16)(j - 1);
-        ix[nc + nd + 2] = (u16)j;
+        ix[nc + nd] = weld_to[j - 2];
+        ix[nc + nd + 1] = weld_to[j - 1];
+        ix[nc + nd + 2] = weld_to[j];
         nd += 3;
     }
+    memcpy(gv, weld_v, un * sizeof *gv); /* one store pass into GPU memory */
+    e->un = (u16)un;
     e->nv = nv;
     e->ni = nc + nd;
     e->stub[0][0] = pay[8];
@@ -2252,11 +2515,18 @@ int kh1_natvb3_check(const KH1NatVb *e, const u32 *pay, const u32 (*st)[2], cons
     return n == e->ni;
 }
 const f32 *kh1_natvb3_box_of(const KH1NatVb *e) { return e->box; }
+/* 2026-12-30 (natgrid.c p3_*): its corners and the indices of its triangles, both lists; how many indices */
+u32 kh1_natvb3_corners(const KH1NatVb *e) { return e->un; }
+u32 kh1_natvb3_tris(const KH1NatVb *e, const KH1GpuVert **v, const u16 **ix) { *v = e->v; *ix = e->ix; return e->ni; }
 
 /* ------------------------------------------------------------------------------------------------------------------
  * 2026-11-12 (natdraw.h "natgummivb"; docs/native-renderer.md "The Gummi batches on the GPU").  Game thread only, as
  * above */
+#ifdef KH1_N3DS
+int kh1_natvbgum = 1; /* (lit by host/n3ds/lit.v.pica: before it the worlds, the ship and the sky were not drawn at all) */
+#else
 int kh1_natvbgum = 1;
+#endif
 u32 kh1_natvbgum_hits, kh1_natvbgum_made, kh1_natvbgum_not, kh1_natvbgum_light, kh1_natvbgum_stale, kh1_natvbgum_chk,
     kh1_natvbgum_bad, kh1_natvbgum_off1, kh1_natvbgum_notw[6];
 #define GUM_PROG 0x200u /* or'd into an entry's prog: never a renderer B program's number, nor VB0_PROG */
@@ -2289,6 +2559,9 @@ int kh1_natvbgum_cbfit = 1;
  * the most hit entries (one block, 3 matrices against 4) took other homes than #198's, so gumhome's copies moved every
  * frame (the host flight: 18,665 moves against 3,189, natvb's entries made 2,054 against 990)) */
 u32 kh1_natvbgum_cbuse(u32 ncbw) {
+#ifdef KH1_N3DS
+    return 1; /* (the one form its program reads) */
+#endif
     u32 ncb = ncbw & 0xFF, ns = ncbw >> 8 & 0xFF;
     return kh1_natvbgum_cb && 3 + (ncb + 3) / 4 + ns < 2 + ncb + (ns + 3) / 4;
 }
@@ -2348,7 +2621,13 @@ void kh1_natvbgum_learn(const u32 *src, u32 lim, const u32 *h, const KH1GumLearn
     u16 *ix;
     u8 *v;
     u32 ncb = l->ncb & 0xFF, ns = l->ncb >> 8 & 0xFF; /* (#198: the scroll slots in ncb's next byte) */
-    if (!vb_ready || kh1_natvb_dry || !l->nrec || !l->nv || kh1_natvbgum_nmat(l->ncb) > KH1_NAT_MATS) return;
+    if (!vb_ready || kh1_natvb_dry || !l->nrec || !l->nv || kh1_natvbgum_nmat(l->ncb) >
+#ifdef KH1_N3DS
+        21 /* (host/n3ds/gpu.c MATS) */
+#else
+        KH1_NAT_MATS
+#endif
+        ) return;
     key = vb_key(src, lim, GUM_PROG | l->kind, 0, 0, 0);
     if (!vb_seen(key, key ^ h[0] ^ 1)) return; /* seen twice first, as kh1_natvb_learn */
     for (r = 0; r < l->nrec; r++) {
@@ -2429,7 +2708,11 @@ void kh1_natvbgum_learn(const u32 *src, u32 lim, const u32 *h, const KH1GumLearn
         if (kh1_natvbgum_cbuse(l->ncb)) { /* #279: its multiplier's row, and that row's matrix or its scroll slot's */
             u32 b = w[7] >> 16 & 0xFF, sj = w[7] >> 24;
             t.pad[2] = (u8)(12 + b);
+#ifdef KH1_N3DS
+            t.pad[1] = (u8)(sj ? 4 * (3 + (ncb + 3) / 4 + sj - 1) : 7); /* (the scroll's row; row 7 is always 0) */
+#else
             t.pad[1] = (u8)(sj ? 3 + (ncb + 3) / 4 + sj - 1 : 3 + b / 4);
+#endif
         } else {
             t.pad[1] = (u8)(2 + (w[7] >> 16 & 0xFF));
             t.pad[2] = (u8)(w[7] >> 24 ? 4 * (2 + ncb) + (w[7] >> 24) - 1 : 0); /* (#198: its scroll row in u_m, 0 none) */
@@ -2514,7 +2797,11 @@ u32 kh1_natvbgum_payload(KH1NatVb *e, u32 r0, u32 n, u32 (*ob)[4], const u32 (*m
  * kh1_natgumhome_n: hits at home 0, hits from a copy at a home past 0, copies made, copies not made (no room: drawn at
  * home 0).  Game thread only; declared where
  * it is used (vu1_draw.h, host/vita/main.c, host/null/main.c) */
+#ifdef KH1_N3DS
+int kh1_natgumhome = 0; /* (its program has room for one run's rows) */
+#else
 int kh1_natgumhome = 8;
+#endif
 u32 kh1_natgumhome_n[4];
 extern u32 kh1_natgumhome_mv[4];
 u32 kh1_natgumhome_ws[3]; /* #207 (host): the Gummi's entries' bytes drawn from in a frame: the most, frames, KiB summed */

@@ -60,3 +60,22 @@ tools/vita/hw.env
 
 # a local clone kept beside the port (not a submodule)
 /kh1-vita/
+
+# The New 3DS port: packages, and what the owner's own card holds from other discs (never commit)
+*.cia
+*.cci
+*.3dsx
+/fieldmaps/
+*.map
+/3ds/
+report_*
+stuck.txt
+*.ppm
+*.tex
+*.kf3
+*.ent
+*.raw
+*.raw2
+*.dmp
+*.zip
+kh1-arm

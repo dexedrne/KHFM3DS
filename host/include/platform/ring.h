@@ -30,6 +30,15 @@
                                             * 2026-11-16: 2 MiB, was 512 KiB: with 64 matrices a native draw (natdraw.h) a joined
                                             * draw's block is up to 4 KiB, and 0.0.163's heavy view refused ~2,900 joins a
                                             * window for ring room, against ~380 at 32) */
+#ifdef KH1_N3DS /* 124 MB for everything (host/n3ds/README.md): one being recorded, one listed, one on the chip (host/n3ds/queue.c),
+                 * sized by the console's own logs (1.9 MiB of vertices, 464 KiB of matrices; Atlantica 573) at most */
+#undef KH1_RING_FRAMES
+#undef KH1_RING_VERTEX_BYTES
+#undef KH1_RING_UNIFORM_BYTES
+#define KH1_RING_FRAMES 3
+#define KH1_RING_VERTEX_BYTES (13u << 17) /* 1,664 KiB: 1,414 at most on the console, 1,097 since the map is kept at first sight */
+#define KH1_RING_UNIFORM_BYTES (736u << 10) /* (256 KiB refused 97,000 draws on Destiny Islands: its sand and Sora) */
+#endif
 #define KH1_RING_UNIFORM_SLOT 64u           /* a batch's or a pass's uniform block */
 
 /* the ring itself is vita-port-kit's (third_party/vita-port-kit/vita/runtime/ring, vendored: docs/vita-port-kit.md),

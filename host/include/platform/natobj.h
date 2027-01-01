@@ -81,7 +81,11 @@ int kh1_natobj_plan(const KH1NatObjPart *pt, KH1NatObjPlan *o);
  * order, at most KH1_NAT_MATS), and its triangles by natvb's strip rule (vb_learn: the winding by the record's parity
  * and the vertex, none ending at or within two of an ADC vertex) as 16-bit indices from the part's first vertex */
 #include "platform/vertex.h"
+#ifdef KH1_N3DS /* (21 matrices a group there, and a character's shadow is one part of all its bones: 2026-12-30) */
+#define KH1_NATOBJ_GROUPS 12
+#else
 #define KH1_NATOBJ_GROUPS 4
+#endif
 #define KH1_NATOBJ_LIT_STRIPS 512
 typedef struct {
     u16 group[KH1_NATOBJ_GROUPS + 1]; /* strip ranges for each matrix group */
@@ -99,7 +103,7 @@ typedef struct {
      * in their order, each with at most kh1_nat_mats - 2 bones (bone[g_b0[g] ..]), its vertices from g_v0[g] and its
      * indices g_i0[g] .. + g_ni[g] (contiguous); the lit form's index is 1 + the bone's place in its group; form 0's its
      * place in bone[].  Without natobjpack one group of at most 31 */
-    u32 ng, g_b0[5], g_v0[4], g_i0[4], g_ni[4];
+    u32 ng, g_b0[KH1_NATOBJ_GROUPS + 1], g_v0[KH1_NATOBJ_GROUPS], g_i0[KH1_NATOBJ_GROUPS], g_ni[KH1_NATOBJ_GROUPS];
     u32 tag[2];   /* 2026-11-17: the first record's GIF tag words (its PRE and PRIM; MESH_PRIM when it has no PRE or
                    * another record's PRE writes another PRIM): the stub carries them, so the draw is in the part's
                    * PRIM, not the last */
@@ -135,7 +139,7 @@ typedef struct {
     u32 vcap, icap;
     u32 nv, ni, nb, fm, vs, maxb; /* filled: the form (1, 2, KH1_NAT_SK5) and its vertex size, the most bones a vertex */
     s16 bone[256];
-    u32 ng, g_b0[5], g_v0[4], g_i0[4], g_ni[4]; /* (as KH1NatObjMesh's, at most kh1_nat_mats - 2 bones a group) */
+    u32 ng, g_b0[KH1_NATOBJ_GROUPS + 1], g_v0[KH1_NATOBJ_GROUPS], g_i0[KH1_NATOBJ_GROUPS], g_ni[KH1_NATOBJ_GROUPS]; /* (as KH1NatObjMesh's, at most kh1_nat_mats - 2 bones a group) */
     u32 tag[2];
     s16 last[3];  /* each slot's bone as the part leaves it (-1 not loaded) */
     s32 x13[5];   /* vi06's packet (-1 none) and qword, vi08's packet (-1 none) and qword, vi09's lane */

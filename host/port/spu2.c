@@ -36,6 +36,19 @@ void *memmove(void *, const void *, unsigned int);
 
 #define SPU_RAM 0x200000
 
+/* An ARMv6 with no NEON (the 3DS's ARM11): the passes' own forms with its halfword multiplies, two at a time (SMUAD, SMLAD), and its
+ * saturate.  The same samples as the plain C, bit for bit (the wrap of the 32-bit sums too) */
+#if defined(__ARM_ARCH) && __ARM_ARCH == 6 && defined(__ARM_FEATURE_DSP) && !defined(__ARM_NEON) && !defined(__ARM_NEON__)
+#define KH1_ARM6 1
+static __inline__ __attribute__((always_inline)) s32 a6_smuad(u32 a, u32 b) { s32 r; __asm__("smuad %0, %1, %2" : "=r"(r) : "r"(a), "r"(b)); return r; }
+static __inline__ __attribute__((always_inline)) s32 a6_smlad(u32 a, u32 b, s32 c) { s32 r; __asm__("smlad %0, %1, %2, %3" : "=r"(r) : "r"(a), "r"(b), "r"(c)); return r; }
+static __inline__ __attribute__((always_inline)) s32 a6_sat(s32 a) { s32 r; __asm__("ssat %0, #16, %1" : "=r"(r) : "r"(a)); return r; }
+static __inline__ __attribute__((always_inline)) s32 a6_sat15(s32 a) { s32 r; __asm__("ssat %0, #16, %1, asr #15" : "=r"(r) : "r"(a)); return r; }
+static __inline__ __attribute__((always_inline)) s32 a6_mul(s32 a, s32 b) { s32 r; __asm__("smulbb %0, %1, %2" : "=r"(r) : "r"(a), "r"(b)); return r; } /* both within 16 bits */
+static __inline__ __attribute__((always_inline)) s32 a6_mla(s32 a, s32 b, s32 c) { s32 r; __asm__("smlabb %0, %1, %2, %3" : "=r"(r) : "r"(a), "r"(b), "r"(c)); return r; }
+typedef u32 __attribute__((aligned(2), may_alias)) u32_2; /* two samples in one load, at any sample */
+#endif
+
 typedef struct {
     s32 counter;
     s32 step;
@@ -244,7 +257,50 @@ static void decode_block(Voice *v, int c, int n) {
     }
     decode_block_form(v, c, n);
 }
+#ifdef KH1_ARM6
+static void decode_block_a6(Voice *v) {
+    const u8 *b = spu_ram + (v->nax & (SPU_RAM - 16) & ~15u);
+    int shift = b[0] & 15, filt = (b[0] >> 4) & 7, i, sh;
+    s32 f0, f1, h1 = v->hist1, h2 = v->hist2;
+    s16 *d = v->dec;
+    if (shift > 12) shift = 9;
+    if (filt > 4) filt = 4;
+    f0 = adpcm_f0[filt];
+    f1 = adpcm_f1[filt];
+    v->flags = b[1];
+    if ((v->flags & 4) && !v->lsa_manual) v->lsa = v->nax & ~15u;
+    sh = 16 + shift;
+    b += 2;
+    if (!filt) {
+        for (i = 0; i < 14; i++) {
+            u32 by = *b++;
+            h2 = (s32)(by << 28) >> sh;
+            h1 = (s32)((by & 0xF0) << 24) >> sh;
+            d[0] = (s16)h2;
+            d[1] = (s16)h1;
+            d += 2;
+        }
+    } else
+        for (i = 0; i < 14; i++) {
+            u32 by = *b++;
+            h2 = a6_sat(((s32)(by << 28) >> sh) + (a6_mla(h2, f1, a6_mla(h1, f0, 32)) >> 6));
+            d[0] = (s16)h2;
+            h1 = a6_sat(((s32)((by & 0xF0) << 24) >> sh) + (a6_mla(h1, f1, a6_mla(h2, f0, 32)) >> 6));
+            d[1] = (s16)h1;
+            d += 2;
+        }
+    v->hist1 = h1;
+    v->hist2 = h2;
+}
+#endif
 static void decode_block_form(Voice *v, int c, int n) {
+#ifdef KH1_ARM6
+    if (kh1_spu2_neon & 8) {
+        kh1_spu2_calls[4]++;
+        decode_block_a6(v);
+        return;
+    }
+#endif
     if (kh1_spu2_neon & 8) {
         kh1_spu2_calls[4]++;
         decode_block_split(v);
@@ -404,6 +460,9 @@ static void key_off(int c, int n) {
 /* Catmull-Rom between s[1] and s[2] at 256 steps (the pitch counter's top 8 fraction bits): four
  * 15-bit weights a step, made once (kh1_spu2_reset).  The console's own filter is Gaussian. */
 static s32 interp_w[256][4];
+#ifdef KH1_ARM6
+static u32 interp_p[256][2] __attribute__((aligned(8)));
+#endif
 
 static s32 round15(double x) { x *= 32768.0; return x >= 0 ? (s32)(x + 0.5) : -(s32)(0.5 - x); }
 
@@ -415,6 +474,11 @@ static void interp_init(void) {
         interp_w[i][1] = round15((3 * t3 - 5 * t2 + 2) * 0.5);
         interp_w[i][2] = round15((-3 * t3 + 4 * t2 + t) * 0.5);
         interp_w[i][3] = round15((t3 - t2) * 0.5);
+#ifdef KH1_ARM6
+        /* (only a sample's own place has a weight past 16 bits, 32768: its answer is the sample itself) */
+        interp_p[i][0] = (u32)(interp_w[i][0] & 0xFFFF) | (u32)interp_w[i][1] << 16;
+        interp_p[i][1] = (u32)(interp_w[i][2] & 0xFFFF) | (u32)interp_w[i][3] << 16;
+#endif
     }
 }
 
@@ -747,6 +811,18 @@ static int wave_pass_lin(Voice *__restrict__ v, int c, int n, int cnt, const s16
             at = a3 + step;
         }
 #endif
+#ifdef KH1_ARM6
+        if ((kh1_spu2_neon & 1) && step == 0x1000 && !(at & 0xFF0)) { /* at the recorded rate: the samples themselves */
+            const s16 *s = lin + (at >> 12) + 1;
+            for (; i < cnt; i++) raw[i] = s[i];
+        } else if (kh1_spu2_neon & 1)
+            for (; i < cnt; i++, at += step) {
+                const s16 *s = lin + (at >> 12);
+                u32 k = (at >> 4) & 0xFF;
+                const u32 *w = interp_p[k];
+                raw[i] = __builtin_expect(k != 0, 1) ? a6_sat15(a6_smlad(*(const u32_2 *)(s + 2), w[1], a6_smuad(*(const u32_2 *)s, w[0]))) : s[1];
+            }
+#endif
         for (; i < cnt; i++, at += step) {
             const s16 *s = lin + (at >> 12);
             const s32 *w = interp_w[(at & 0xFFF) >> 4];
@@ -763,6 +839,22 @@ static int wave_pass_lin(Voice *__restrict__ v, int c, int n, int cnt, const s16
     return cnt;
 }
 
+#ifdef KH1_ARM6
+static s32 mix_both[2][MIX_MAX]; /* (voice_sums) */
+static int mix_both_on;
+static void sums_join(s32 (*__restrict__ dry)[MIX_MAX], s32 (*__restrict__ wet)[MIX_MAX], int frames) {
+    int s, i;
+    if (!mix_both_on) return;
+    for (s = 0; s < 2; s++)
+        for (i = 0; i < frames; i++) {
+            s32 x = mix_both[s][i];
+            mix_both[s][i] = 0;
+            dry[s][i] += x;
+            wet[s][i] += x;
+        }
+    mix_both_on = 0;
+}
+#endif
 static __inline__ __attribute__((always_inline)) void voice_sums(Voice *__restrict__ v, int cnt, int sweep_l, int sweep_r,
                                                                   int ml, int mr, int mel, int mer, const s32 *__restrict__ raw,
                                                                   const s32 *__restrict__ env_at, s32 (*__restrict__ dry)[MIX_MAX],
@@ -846,6 +938,24 @@ static __inline__ __attribute__((always_inline)) void voice_sums(Voice *__restri
         }
         return;
     }
+#ifdef KH1_ARM6
+    if (kh1_spu2_neon & 256) {
+        /* one sum a side whatever the routing: a voice that goes to both sums of a side goes to a third, added to the two at the end
+         * (mix_part, sums_join): the same 32-bit additions in another order */
+        static s32 sink6[MIX_MAX];
+        const s32 vl = v->vol[0], vr = v->vol[1];
+        s32 *a0 = ml ? (mel ? mix_both[0] : dry[0]) : mel ? wet[0] : sink6, *a1 = mr ? (mer ? mix_both[1] : dry[1]) : mer ? wet[1] : sink6;
+        const s32 *ra = raw, *ea = env_at, *end = raw + cnt;
+        mix_both_on |= (ml && mel) || (mr && mer);
+        while (ra != end) {
+            const s32 s = a6_mul(*ra++, *ea++) >> 15;
+            const s32 x = a6_mul(s, vl), y = a6_mul(s, vr);
+            *a0 += x >> 15; a0++;
+            *a1 += y >> 15; a1++;
+        }
+        return;
+    }
+#endif
     if ((kh1_spu2_neon & 256) && !(ml && mel) && !(mr && mer)) {
         /* 2026-11-19 (#216, sndneon= bit 8): at most one sum a side (dry only, a quarter of the dj fight's voices, or
          * wet only): two stores a sample, not four with two into the sink.  The same additions in the same order */
@@ -1271,6 +1381,161 @@ static void reverb_run4b(int frames) {
 }
 #endif
 
+#ifdef KH1_ARM6
+/* The reverb a pass at a time over a run of steps.  reverb_step() reads and writes its work area at fixed distances from a place that moves
+ * one sample a step.  With the passes in the step's own order (the four reflections, the two combs, the four all-passes) a run gives the
+ * same numbers when, for each place read and each written less than a run apart: what an earlier step wrote is written by an earlier
+ * pass, and what a later step will write is read before any pass writes (rv_old: those reads are copied first).  A read that would
+ * need both, or two writes that close, makes the run shorter.  The reflections' own last sample each pass carries along itself.  A run
+ * also ends where any of the places comes round the buffer's end */
+#define RV_RUN 128
+static u32 rv_old; /* the reads (rv_steps' at[0 .. 15]) copied before the passes, by rv_runs for its preset */
+static int rv_runs(const u16 *p) { /* the longest run the preset allows */
+    static struct { u32 old; int run, known; } kept[10];
+    const u32 at = (u32)(p - rv_preset[0]) / 32;
+    static const u8 rp[16] = { 0, 1, 2, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 7, 8, 9 }, wp[8] = { 0, 1, 2, 3, 6, 7, 8, 9 };
+    u32 w[8], r[16], i, j;
+    int run;
+    if (kept[at].known) { rv_old = kept[at].old; return kept[at].run; }
+    w[0] = MR(10); w[1] = MR(11); w[2] = MR(18); w[3] = MR(19); w[4] = MR(26); w[5] = MR(27); w[6] = MR(28); w[7] = MR(29);
+    r[0] = MR(16); r[1] = MR(17); r[2] = MR(25); r[3] = MR(24); r[4] = MR(12); r[5] = MR(14); r[6] = MR(20); r[7] = MR(22);
+    r[8] = MR(13); r[9] = MR(15); r[10] = MR(21); r[11] = MR(23);
+    r[12] = MR(26) - MR(0); r[13] = MR(27) - MR(0); r[14] = MR(28) - MR(1); r[15] = MR(29) - MR(1);
+    for (run = RV_RUN; run >= 8; run = run * 3 / 4) {
+        int ok = 1;
+        rv_old = 0;
+        for (i = 0; i < 8; i++)
+            for (j = 0; j < i; j++) {
+                s32 d = (s32)((w[i] - w[j] + RV_SIZE / 2) & (RV_SIZE - 1)) - RV_SIZE / 2;
+                if (d < 0) d = -d;
+                if (d <= run) ok = 0; /* (<=: a reflection's last sample lies one before its place) */
+            }
+        for (j = 0; j < 16; j++) {
+            int before = 0, after = 0;
+            for (i = 0; i < 8; i++) {
+                s32 d = (s32)((w[i] - r[j] + RV_SIZE / 2) & (RV_SIZE - 1)) - RV_SIZE / 2;
+                if (d > 0 && d < run) {
+                    before = 1;
+                    if (wp[i] >= rp[j]) ok = 0;
+                } else if (d < 0 && -d < run && wp[i] <= rp[j])
+                    after = 1;
+            }
+            if (before && after) ok = 0;
+            if (after) rv_old |= 1u << j;
+        }
+        if (ok) break;
+    }
+    kept[at].old = rv_old;
+    kept[at].run = run >= 8 ? run : 0;
+    kept[at].known = 1;
+    return kept[at].run;
+}
+static __inline__ __attribute__((always_inline)) void rv_reflect(const s16 *__restrict__ a, s16 *__restrict__ w, s32 y, const s32 *__restrict__ in, s32 vwall, s32 viir, int n) {
+    int i;
+    for (i = 0; i < n; i++) {
+        s32 t = (in[i] + (a6_mul(a[i], vwall) >> 15) - y) * viir >> 15;
+        y = a6_sat(t + y);
+        w[i] = (s16)y;
+    }
+}
+static __inline__ __attribute__((always_inline)) void rv_combs(const s16 *__restrict__ a, const s16 *__restrict__ b, const s16 *__restrict__ c, const s16 *__restrict__ d,
+                                                              const u16 *p, s32 *__restrict__ o, int n) {
+    const s32 v3 = VR(3), v4 = VR(4), v5 = VR(5), v6 = VR(6);
+    int i;
+    for (i = 0; i < n; i++) o[i] = a6_mla(v6, d[i], a6_mla(v5, c[i], a6_mla(v4, b[i], a6_mul(v3, a[i])))) >> 15;
+}
+static __inline__ __attribute__((always_inline)) void rv_allpass(const s16 *__restrict__ r, s16 *__restrict__ w, s32 g, s32 *__restrict__ x, int n) {
+    int i;
+    for (i = 0; i < n; i++) {
+        s32 t = r[i], l = a6_sat(x[i] - (a6_mul(g, t) >> 15));
+        w[i] = (s16)l;
+        x[i] = a6_sat((a6_mul(l, g) >> 15) + t);
+    }
+}
+static void rv_steps(Reverb *r, const u16 *p, s32 *l, s32 *rr, int n, int longest, s32 evl, s32 evr) {
+    static const u8 taps[16] = { 16, 17, 25, 24, 12, 14, 20, 22, 13, 15, 21, 23, 26, 27, 28, 29 };
+    const s32 v30 = VR(30), v31 = VR(31), viir = VR(2), vwall = VR(7);
+    while (n > 0) {
+        static s16 old[16][RV_RUN];
+        s16 *at[24];
+        s32 last[4], inl[RV_RUN], inr[RV_RUN];
+        int m = n < longest ? n : longest, i;
+        static const u8 wr[8] = { 10, 11, 18, 19, 26, 27, 28, 29 };
+        for (i = 0; i < 24; i++) {
+            u32 o = i < 16 ? MR(taps[i]) - (i < 12 ? 0 : i < 14 ? MR(0) : MR(1)) : MR(wr[i - 16]);
+            o = (r->pos + o) & (RV_SIZE - 1);
+            at[i] = r->buf + o;
+            if (RV_SIZE - o < (u32)m) m = (int)(RV_SIZE - o);
+        }
+        for (i = 0; i < 16; i++)
+            if (rv_old >> i & 1) {
+                memcpy(old[i], at[i], (u32)m * 2);
+                at[i] = old[i];
+            }
+        for (i = 0; i < 4; i++) last[i] = r->buf[(r->pos + MR(wr[i]) - 1) & (RV_SIZE - 1)];
+        for (i = 0; i < m; i++) {
+            inl[i] = (v30 * l[i]) >> 15;
+            inr[i] = (v31 * rr[i]) >> 15;
+        }
+        rv_reflect(at[0], at[16], last[0], inl, vwall, viir, m);
+        rv_reflect(at[1], at[17], last[1], inr, vwall, viir, m);
+        rv_reflect(at[2], at[18], last[2], inl, vwall, viir, m);
+        rv_reflect(at[3], at[19], last[3], inr, vwall, viir, m);
+        rv_combs(at[4], at[5], at[6], at[7], p, l, m);
+        rv_combs(at[8], at[9], at[10], at[11], p, rr, m);
+        rv_allpass(at[12], at[20], VR(8), l, m);
+        rv_allpass(at[13], at[21], VR(8), rr, m);
+        rv_allpass(at[14], at[22], VR(9), l, m);
+        rv_allpass(at[15], at[23], VR(9), rr, m);
+        for (i = 0; i < m; i++) {
+            l[i] = (l[i] * evl) >> 15;
+            rr[i] = (rr[i] * evr) >> 15;
+        }
+        r->pos = (r->pos + (u32)m) & (RV_SIZE - 1);
+        l += m;
+        rr += m;
+        n -= m;
+    }
+}
+static int reverb_a6(int c, int frames) { /* reverb() over the stretch; 0: not with this preset */
+    static s32 l[MIX_MAX / 2 + 1], rr[MIX_MAX / 2 + 1];
+    Core *k = &core[c];
+    Reverb *r = &rv[c];
+    const u16 *p = rv_preset[k->fx_mode];
+    const int longest = rv_runs(p);
+    int f, n = 0, ph = r->phase, i;
+    s32 a = r->in[0], b = r->in[1], p0, p1, o0, o1;
+    if (longest < 8) return 0;
+    for (f = 0; f < frames; f++) {
+        a += a6_sat(mix_wet[c][0][f]);
+        b += a6_sat(mix_wet[c][1][f]);
+        if (ph ^= 1) continue;
+        l[n] = a6_sat(a >> 1);
+        rr[n++] = a6_sat(b >> 1);
+        a = b = 0;
+    }
+    r->in[0] = a;
+    r->in[1] = b;
+    rv_steps(r, p, l, rr, n, longest, (s16)k->evoll, (s16)k->evolr);
+    ph = r->phase;
+    p0 = r->prev[0]; p1 = r->prev[1]; o0 = r->out[0]; o1 = r->out[1];
+    for (f = i = 0; f < frames; f++) {
+        if (ph ^= 1) {
+            mix_dry[c][0][f] += (p0 + o0) >> 1;
+            mix_dry[c][1][f] += (p1 + o1) >> 1;
+            continue;
+        }
+        p0 = o0; p1 = o1;
+        o0 = l[i]; o1 = rr[i++];
+        mix_dry[c][0][f] += o0;
+        mix_dry[c][1][f] += o1;
+    }
+    r->prev[0] = p0; r->prev[1] = p1; r->out[0] = o0; r->out[1] = o1;
+    r->phase = ph;
+    return 1;
+}
+#endif
+
 static void mix_tail(s16 *out, int frames) {
     int f, c;
     PROF_BEGIN(t);
@@ -1283,6 +1548,9 @@ static void mix_tail(s16 *out, int frames) {
 #endif
         for (c = 0; c < 2; c++) {
             if (!rv_active(c)) continue;
+#ifdef KH1_ARM6
+            if ((kh1_spu2_neon & 2) && reverb_a6(c, frames)) continue;
+#endif
             kh1_spu2_calls[0]++;
             for (f = 0; f < frames; f++) {
                 s32 wet[2], lr[2];
@@ -1341,6 +1609,9 @@ static void mix_part(s16 *out, int frames) {
         PROF_END(t, KH1_SP_NOISE);
         for (n = 0; n < 24; n++)
             if (core[c].v[n].phase != PH_OFF) voice_render(&core[c].v[n], c, n, frames, mix_dry[c], mix_wet[c]);
+#ifdef KH1_ARM6
+        sums_join(mix_dry[c], mix_wet[c], frames);
+#endif
     }
     if (kh1_spu2_neon & 6) {
         mix_tail(out, frames);
@@ -1774,7 +2045,11 @@ static int sd_log_n;
 typedef struct {
     u32 fn, a0, a1; /* fn 0: the end of a tick */
 } SdCmd;
+#ifdef KH1_N3DS
+#define SD_LOG 8192 /* (96 KB there, not 384: its heap is short) */
+#else
 #define SD_LOG 32768 /* commands, a power of two */
+#endif
 static SdCmd sd_log[SD_LOG];
 static volatile u32 sd_log_head, sd_log_tail, sd_marks_in, sd_marks_out;
 static volatile s32 env_pub[2][24];

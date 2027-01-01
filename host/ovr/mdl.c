@@ -96,6 +96,26 @@ DObj25 *kh1c_func_001606d0(Obj25 *o, M25 m, Prm25 *p, void *arg);
 static f32 vu_mtx[4][4] __attribute__((aligned(16)));
 #define VU_LOAD_MTX(m) __builtin_memcpy(vu_mtx, (void *)(m), sizeof(vu_mtx))
 #define VU_MUL_MTX(d, s) ovr_mtxmul((f32 (*)[4])(d), vu_mtx, (f32 (*)[4])(s))
+#if !defined(OVR_NEON) && defined(KH1_N3DS)
+/* 2026-12-31: 128 bytes a bone were zeroed (heap.c) and written over at once, for every character of every picture.  The function writes every bone but those
+ * its model marks as not drawn: only they are zeroed here, and what is left of the last 128 bytes */
+extern s32 kh1_block_raw;
+static __inline__ void mdl_zero(u32 at, u32 bytes) { /* 64 or 128, 16 at a time (a call for each was most of what this saves); the registers by name: four zeros asked for came as one */
+    __asm__ volatile("mov r4, #0\n mov r5, #0\n mov r6, #0\n mov r8, #0\n1: stmia %0!, {r4, r5, r6, r8}\n subs %1, %1, #16\n bne 1b" : "+r"(at), "+r"(bytes) : : "r4", "r5", "r6", "r8", "cc", "memory");
+}
+static u32 mdl_block(u32 size, void *out, const Mdl25 *md) {
+    const u32 n = md->n > 0 ? (u32)md->n : 0, one = n ? size / n : 0;
+    u32 at, i;
+    if (!kh1_bone_fast || size == 64 || !n || one * n != size || (one != 64 && one != 128)) return func_00121e28(size, out);
+    kh1_block_raw = 1;
+    at = func_00121e28(size, out);
+    kh1_block_raw = 0;
+    for (i = 1; i < n; i++) if (!((md->src[i].par >> 30) & 1)) mdl_zero(at + i * one, one);
+    if (size & 127) __builtin_memset((void *)(at + size), 0, 128 - (size & 127));
+    return at;
+}
+#define func_00121e28(size, out) mdl_block(size, out, md)
+#endif
 /* ---- copy: src/model/mdldraw.nostrict.c (mdldraw_neon is func_001606d0): ADD_ATT, D_0055C698, the function */
 #define ADD_ATT(g, at) { \
     Ref25 *r_ = (at).x4; \
@@ -319,6 +339,7 @@ static DObj25 *mdldraw_neon(Obj25 *o, M25 m, Prm25 *p, void *arg) {
     return d;
 }
 /* ---- end of the copy */
+#undef func_00121e28
 #undef D_0055C698
 #undef VU_LOAD_MTX
 #undef VU_MUL_MTX
@@ -384,7 +405,16 @@ void kh1_natobj_model(const u8 *mdl, u32 mask) __attribute__((weak));
 DObj25 *func_001606d0(Obj25 *o, M25 m, Prm25 *p, void *arg) {
     DObj25 *r;
     u32 rbt = KH1_RBP_T0(); /* (2026-12-02, docs/native-rb.md: rbprof's model draws) */
+#ifdef KH1_N3DS
+    {
+        extern struct { unsigned long long t; u32 n; } kh1_bone_ab[4]; extern unsigned long long svcGetSystemTick(void);
+        const unsigned long long t0 = svcGetSystemTick();
+        OVR_DISPATCH(OVR_MDLDRAW, r = mdldraw_neon(o, m, p, arg), r = kh1c_func_001606d0(o, m, p, arg));
+        if (r && o->x0) { kh1_bone_ab[2 + kh1_bone_fast].t += svcGetSystemTick() - t0; kh1_bone_ab[2 + kh1_bone_fast].n += (u32)((p->x0 & 1) && o->x0->x8 ? o->x0->x8 : o->x0->x0)->n; }
+    }
+#else
     OVR_DISPATCH(OVR_MDLDRAW, r = mdldraw_neon(o, m, p, arg), r = kh1c_func_001606d0(o, m, p, arg));
+#endif
     if (kh1_objstat) obj_note(o, p, r);
     if (&kh1_natobj && kh1_natobj && kh1_natobj_model && r && o->x0) {
         Hd25 *h = o->x0;

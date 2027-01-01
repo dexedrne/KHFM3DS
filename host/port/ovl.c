@@ -121,6 +121,11 @@ static int ovl_by_code(const char *name, s32 size) {
 void PlatOvlLoaded(const char *name, void *buf, s32 size) {
     int i;
     char hex[65];
+    { /* KH1_HOST_SE2=file: a test's own system sounds in place of the game's, at most as large */
+        const char *e = getenv("KH1_HOST_SE2");
+        FILE *f = e && name && strstr(name, "se000.dat") ? fopen(e, "rb") : NULL;
+        if (f) { printf("kh1-host: %s: %u bytes of %s in its place\n", name, (unsigned)fread(buf, 1, (size_t)size, f), e); fclose(f); }
+    }
     if (kh1_host_trace) {
         const u32 *e = (const u32 *)func_00120190((s32)(unsigned long)name);
         printf("kh1-host: loaded %s: %d bytes at %p (hash 0x%08x, %s)\n", name, (int)size, buf,
@@ -174,7 +179,10 @@ int PlatOvlCall(int cmd, int arg, int *ret) {
     if (!current) return 0;
     *ret = current->entry(cmd, arg);
 #ifndef KH1_VITA /* the Vita's main.c logs its entry calls itself */
-    if (kh1_host_trace >= 1 && (lm != current || lc != cmd || lr != *ret)) {
+    static const void *many; /* (a film's answers in turn, two lines a frame: 420 KiB of one session's log on a console's card) */
+    static unsigned lines;
+    if (many != (const void *)current) many = current, lines = 0;
+    if (kh1_host_trace >= 1 && (lm != current || lc != cmd || lr != *ret) && lines++ < 40) {
         printf("kh1-ovl: frame %lu: %s entry (%d, 0x%x) returned %d\n", kh1_host_frame(), current->file, cmd,
                (unsigned)arg, *ret);
         lm = current;
@@ -205,6 +213,37 @@ void PlatCallOnStack(void *stack, int size, void (*fn)(void *), void *arg) {
 int kh1_ardalign = 1;
 unsigned int kh1_ardalign_copies;
 #define ARD_SLOTS 16
+/* 2026-12-31: the same patch's he03.ard (the Coliseum's arena, room 11,2) lost more than that.  Its sets 4 and 7, the Guard Armor's cup match, have a fifth and a
+ * sixth part, the scripts of its two feet, and the tool that packed the file again kept the first four: the fifth begins where the block ends, and the feet
+ * would run what lies behind it.  The only two such of the 234 room files on the owner's disc (another port's notes told of two damaged rooms there).
+ * The two scripts are whole in seven other places of the same disc (tw02, tw03, he06, he07: the same to the byte); tools/n3ds/he03fix.py writes them to
+ * 3ds/kh1/he03fix.bin from there.  Without that file the feet have no script, which is not what the game does, but nothing wild either */
+#define FOOT 0x5c00
+static int ard_lost(const void *p, s32 size) {
+    s32 h[8];
+    if (size < 0x100) return 0;
+    memcpy(h, p, sizeof h);
+    return h[0] == 6 && h[5] == size && h[6] > size && h[7] > size;
+}
+static void ard_mend(u8 *al, s32 size) {
+    s32 *e = (s32 *)(void *)al, at = (size + 63) & ~63;
+    int ok = 0;
+#ifdef KH1_N3DS
+    extern void kh1_n3ds_card(int who);
+    char head[16];
+    FILE *f;
+    kh1_n3ds_card(4);
+    if ((f = fopen("sdmc:/3ds/kh1/he03fix.bin", "rb"))) {
+        ok = fread(head, 1, 16, f) == 16 && !memcmp(head, "KHF1\0\x5c\0\0\0\x5c\0\0", 12) && fread(al + at, 1, FOOT * 2, f) == FOOT * 2;
+        fclose(f);
+    }
+    kh1_n3ds_card(0);
+#endif
+    e[5] = at;
+    e[6] = ok ? at + FOOT : at;
+    e[7] = ok ? at + FOOT * 2 : at;
+    printf("kh1-host: ardalign: two scripts are missing from this set (%d bytes): %s\n", (int)size, ok ? "put back" : "NO he03fix.bin, left out");
+}
 void *PlatArdAlign(void *p, s32 size, const void *key) {
     static struct { const void *key; u8 *raw, *al; s32 cap; } slot[ARD_SLOTS];
     int i;
@@ -216,30 +255,35 @@ void *PlatArdAlign(void *p, s32 size, const void *key) {
         if (e) kh1_ardalign = atoi(e);
     }
 #endif
-    if (!kh1_ardalign || !((unsigned long)p & 15) || size <= 0) return p;
+    if (!kh1_ardalign || size <= 0) return p;
+    const int lost = ard_lost(p, size);
+    const s32 room = size + (lost ? FOOT * 2 + 64 : 0);
+    if (!((unsigned long)p & 15) && !lost) return p;
     for (i = 0; i < ARD_SLOTS && slot[i].key && slot[i].key != key; i++) {}
     if (i == ARD_SLOTS) {
         /* 2026-12-11 (docs/disc-support.md): more object lists at once than slots (4 before, which then gave back the
          * unaligned block: the data abort).  A copy of its own, kept: a little memory each time instead of the crash */
-        u8 *raw = malloc((size_t)size + 64), *al;
+        u8 *raw = malloc((size_t)room + 64), *al;
         if (!raw) return p;
         al = (u8 *)(((unsigned long)raw + 63) & ~63ul);
         memmove(al, p, (size_t)size);
+        if (lost) ard_mend(al, size);
         kh1_ardalign_copies++;
         printf("kh1-host: ardalign: more than %d object lists with an unaligned block: a kept copy (%d bytes, #%u)\n",
                ARD_SLOTS, (int)size, kh1_ardalign_copies);
         return al;
     }
     slot[i].key = key;
-    if (size > slot[i].cap) {
-        u8 *raw = malloc((size_t)size + 64);
+    if (room > slot[i].cap) {
+        u8 *raw = malloc((size_t)room + 64);
         if (!raw) return p;
         free(slot[i].raw);
         slot[i].raw = raw;
         slot[i].al = (u8 *)(((unsigned long)raw + 63) & ~63ul);
-        slot[i].cap = size;
+        slot[i].cap = room;
     }
     memmove(slot[i].al, p, (size_t)size);
+    if (lost) ard_mend(slot[i].al, size);
     kh1_ardalign_copies++;
     if (kh1_ardalign_copies <= 16)
         printf("kh1-host: ardalign: an area set's block at %p (%d bytes) is not 16-byte aligned: parsed from an "

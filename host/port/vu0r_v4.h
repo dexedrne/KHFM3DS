@@ -89,12 +89,25 @@ V4_INL u32 v4_sticky_st(const V4Sticky *k) {
 typedef struct {
     f32 f[4];
 } V4;
+#ifdef KH1_N3DS /* straight into the float registers (words aligned, as every VU quadword is; -fno-strict-aliasing) */
+V4_INL V4 v4_ld(const void *p) {
+    const f32 *q = (const f32 *)p;
+    V4 r;
+    r.f[0] = q[0], r.f[1] = q[1], r.f[2] = q[2], r.f[3] = q[3];
+    return r;
+}
+V4_INL void v4_st(void *p, V4 a) {
+    f32 *q = (f32 *)p;
+    q[0] = a.f[0], q[1] = a.f[1], q[2] = a.f[2], q[3] = a.f[3];
+}
+#else
 V4_INL V4 v4_ld(const void *p) {
     V4 r;
     __builtin_memcpy(r.f, p, 16);
     return r;
 }
 V4_INL void v4_st(void *p, V4 a) { __builtin_memcpy(p, a.f, 16); }
+#endif
 V4_INL V4 v4_set(f32 x, f32 y, f32 z, f32 w) {
     V4 r;
     r.f[0] = x, r.f[1] = y, r.f[2] = z, r.f[3] = w;
@@ -106,12 +119,22 @@ V4_INL f32 v4_y(V4 a) { return a.f[1]; }
 V4_INL f32 v4_z(V4 a) { return a.f[2]; }
 V4_INL f32 v4_w(V4 a) { return a.f[3]; }
 V4_INL V4 v4_bc(V4 a, int i) { return v4_dup(a.f[i]); }
+#ifdef KH1_N3DS /* the ARM11's VFP: four statements, so the lanes stay in registers (-O2 kept the loop, through memory) */
+#define V4_LANES(e)                                                                                                    \
+    V4 r;                                                                                                              \
+    { enum { i = 0 }; r.f[0] = e; }                                                                                    \
+    { enum { i = 1 }; r.f[1] = e; }                                                                                    \
+    { enum { i = 2 }; r.f[2] = e; }                                                                                    \
+    { enum { i = 3 }; r.f[3] = e; }                                                                                    \
+    return r
+#else
 #define V4_LANES(e)                                                                                                    \
     V4 r;                                                                                                              \
     int i;                                                                                                             \
     for (i = 0; i < 4; i++)                                                                                            \
         r.f[i] = e;                                                                                                    \
     return r
+#endif
 V4_INL V4 v4_add(V4 a, V4 b) { V4_LANES(a.f[i] + b.f[i]); }
 V4_INL V4 v4_sub(V4 a, V4 b) { V4_LANES(a.f[i] - b.f[i]); }
 V4_INL V4 v4_mul(V4 a, V4 b) { V4_LANES(a.f[i] * b.f[i]); }

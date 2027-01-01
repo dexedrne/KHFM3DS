@@ -14,8 +14,11 @@ typedef struct { s32 ret, pad[3]; f32 m[4][4], p[8][4]; } OvrCapClip8; /* clip8.
 typedef struct { s32 n, pad[3]; f32 m[4][4], v[4][4], c[4][4], o[4], k[4]; u32 d[4][12]; } OvrCapObjwin; /* d: the C's */
 typedef struct { s32 ret, pad; f32 nd[6], bmn[3][4], bmx[3][4]; } OvrCapNodes; /* ret: the C's overlap | inside << 1 */
 
-#ifdef KH1_VITA
+#if defined(KH1_VITA)
 #define kh1_ovr_cap_on(id) 0
+#elif defined(KH1_N3DS) /* (2026-12-30: a test's, asked at every box and matrix: 5 % of the game's core at the beach on the console) */
+#define kh1_ovr_cap_on(id) 0
+void kh1_ovr_cap_put(int id, const void *rec, u32 n);
 #else
 int kh1_ovr_cap_on(int id);
 void kh1_ovr_cap_put(int id, const void *rec, u32 n);

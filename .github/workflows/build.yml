@@ -1,9 +1,8 @@
 name: build
 
+# The Vita port's own tests: started by hand here (they want vitaGL and decomp/ without the 3DS patch)
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

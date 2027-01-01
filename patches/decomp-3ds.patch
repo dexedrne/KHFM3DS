@@ -1,0 +1,1712 @@
+diff --git a/include/platform/vu.h b/include/platform/vu.h
+index a20afaaa..d309efb5 100644
+--- a/include/platform/vu.h
++++ b/include/platform/vu.h
+@@ -168,6 +168,16 @@ static __inline__ void PlatVu0Cross3(f32 *d, const f32 *a, const f32 *b) {
+  * register).  The VU's 1 / 0 is +max, not infinity, so a zero vector comes out
+  * 0, not NaN (0 x max): the player's move direction of a still pad is one
+  * (func_0014f798, session 135), and a NaN there sticks in the position. */
++/* port (2026-12-31, the black picture in a fight): the VU's `vdiv Q, vf0w, x`.  It has no infinity: 1 / 0 is its largest number, and that times 0 is 0, so the
++ * direction of a vector of no length is no direction.  Here it was an infinity, and that times 0 is no number: two characters on the very same spot, and
++ * each one's direction to the other, then its facing and its place, then whatever touched it, were none */
++static __inline__ f32 PlatVu0Rcp(f32 x) {
++    union { f32 f; u32 u; } v;
++    v.f = x;
++    if (v.u & 0x7F800000) return 1.0f / x;
++    v.u = (v.u & 0x80000000) | 0x7F7FFFFF;
++    return v.f;
++}
+ static __inline__ void PlatVu0Normalize3(f32 *d, const f32 *v) {
+     f32 l = PlatVu0Length3(v);
+     f32 q = l == 0.0f ? PlatVu0Float(0x7F7FFFFF) : 1.0f / l;
+diff --git a/include/vm/vm_obj.h b/include/vm/vm_obj.h
+index d5420065..28c64486 100644
+--- a/include/vm/vm_obj.h
++++ b/include/vm/vm_obj.h
+@@ -64,4 +64,14 @@ struct VmObj {
+     } f370;                 /* 0x370 */
+ };
+ 
++/* VMO(vm): the entity a VM drives, to be read or written.  A scene can run its script for an entity that is not there (room 10,3's, 16,1's, 4,1's
++ * entered without the scenes before them): 25 of the library's functions ask first, the others read and write at address 0, which the PS2 has.
++ * port (2026-12-30): there it is an entity nobody sees, all zero */
++#ifdef KH1_PS2
++#define VMO(vm) ((vm)->obj)
++#else
++extern u32 kh1_vm_nobody[];
++#define VMO(vm) ((vm)->obj ? (vm)->obj : (struct VmObj *)kh1_vm_nobody)
++#endif
++
+ #endif /* KH1_VM_VM_OBJ_H */
+diff --git a/src/event/effect.c b/src/event/effect.c
+index a91b57a8..7efffa94 100644
+--- a/src/event/effect.c
++++ b/src/event/effect.c
+@@ -712,6 +712,9 @@ s32 func_001df708(VmRec *vm) {
+ /* Requests 7 / 8: model effect stk[sp] on the entity's model f68, in the
+  * next of the eight slots D_0062A608 / D_0062A428. */
+ s32 func_001df7e0(VmRec *vm) {
++#ifndef KH1_PS2
++    if (!vm->obj) { vm->sp--; return 2; } /* port (2026-12-30): no entity, no model to put it on (vm/vm_obj.h's VMO) */
++#endif
+     EvTask *t = func_0011f090(D_0062A630, 0, func_001dd5c0);
+     s32 n, v; void *o;
+     t->f2c = 7;
+@@ -726,6 +729,9 @@ s32 func_001df7e0(VmRec *vm) {
+ }
+ 
+ s32 func_001df890(VmRec *vm) {
++#ifndef KH1_PS2
++    if (!vm->obj) { vm->sp--; return 2; } /* port (2026-12-30): no entity, no model to put it on (vm/vm_obj.h's VMO) */
++#endif
+     EvTask *t = func_0011f090(D_0062A630, 0, func_001dd5c0);
+     s32 n, v; void *o;
+     t->f2c = 8;
+diff --git a/src/game/pause.c b/src/game/pause.c
+index 45e4d31a..b426a7a7 100644
+--- a/src/game/pause.c
++++ b/src/game/pause.c
+@@ -217,6 +217,43 @@ void func_00114250(void) {
+     func_0011d768(6);
+ }
+ 
++#ifdef KH1_N3DS
++/* port, the New 3DS (the owner, 2026-12-31: a scene skipped as in Kingdom Hearts II): START in a scene shows "Continue" and "Skip Scene" (host/n3ds/scenemenu.h
++ * draws it, over the game's own PAUSE).  Up and down choose, circle (A) takes it, cross (B) or START goes on.  The skip is the port's (host/port/sceneskip.c):
++ * the script runs to its end at once, in the dark, so what a scene gives, changes and sets is what a full play leaves.  A scene that has to be answered is
++ * not skipped: its line is grey */
++extern s32 kh1_scene_can_skip(void);
++extern void kh1_sceneskip_choose(s32);
++extern volatile s32 D_002C5AD0[3];
++extern volatile s32 D_004D9364;
++extern volatile s32 kh1_sm_on, kh1_sm_at, kh1_sm_can, kh1_sm_black;
++extern void kh1_n3ds_pause_shot(s32 kind);
++extern void func_0011d768(s32);
++extern s32 kh1_n3ds_k2(void);
++static s32 scene_done, scene_skip;
++static s32 in_scene(void) { return (D_002BD118 == 1 || D_002BD118 == 2) && (*(s32 *)&D_0037A378 & 2) != 0; } /* (a fight's pause has no scene to skip) */
++extern void kh1_n3ds_menu_sound(s32);
++#define scene_sound(n) kh1_n3ds_menu_sound(n) /* 6 a menu opens, 1 another line, 2 taken, 3 back, 4 refused: the game's own numbers (host/n3ds/pad.c) */
++static void scene_choice(void) {
++    const s32 b = D_002C5AD0[2], up = in_scene() && D_004D9340 == 1;
++    if (up && !kh1_sm_on) { kh1_sm_at = 0; scene_sound(6); }
++    if (!up && kh1_sm_on && !scene_done && !scene_skip) scene_sound(3); /* (START again) */
++    if (up) kh1_sm_can = kh1_scene_can_skip();
++    kh1_sm_on = up;
++    kh1_n3ds_pause_shot(D_002BD118 | kh1_sm_at << 4 | up << 8);
++    if (!up || D_004D9364 != 0) return;
++    if (b & 0x50) { kh1_sm_at ^= 1; scene_sound(1); }
++    if (b & (kh1_n3ds_k2() ? 0x2000 : 0x6000)) { /* (cross does nothing in KH2's) */
++        if ((b & 0x2000) && kh1_sm_at) {
++            if (!kh1_sm_can) { scene_sound(4); return; }
++            scene_skip = 1;
++            kh1_sm_black = 1;
++        }
++        scene_sound(b & 0x2000 ? 2 : 3);
++        scene_done = 1;
++    }
++}
++#endif
+ /* func_00114280 (from hand/text_00100000_c00.c). */
+ typedef struct { s16 h0; s16 h2; } Tsk;
+ extern volatile s32 D_002BBE08;
+@@ -281,7 +318,12 @@ s32 func_00114280(void) {
+         save = D_002BBE0C;
+         fsave = D_002BBDFC;
+         do {
++#ifdef KH1_N3DS
++            if (D_004D9364 == 0 && ((D_002C5AD0[2] & 8) || scene_done)) {
++                scene_done = 0;
++#else
+             if (D_004D9364 == 0 && (D_002C5AD0[2] & 8)) {
++#endif
+                 D_002BBE0C = 0;
+                 D_004D9338 ^= 1;
+                 D_004D9364 = 1;
+@@ -309,6 +351,9 @@ s32 func_00114280(void) {
+                 }
+                 D_002BD114 ^= 1;
+             }
++#ifdef KH1_N3DS
++            scene_choice();
++#endif
+             if (D_004D9340 != 0) {
+                 func_00113af8(D_004D9338);
+                 D_002BD114 = 1;
+@@ -324,6 +369,9 @@ s32 func_00114280(void) {
+             } else {
+                 D_004D933C = 0;
+                 D_002BD114 = 0;
++#ifdef KH1_N3DS
++                if (scene_skip) { scene_skip = 0; kh1_sceneskip_choose(1); }
++#endif
+                 D_002BBE0C = save;
+                 D_002BBDFC = fsave;
+             }
+diff --git a/src/game/progress.c b/src/game/progress.c
+index 0c424545..dfce4c5b 100644
+--- a/src/game/progress.c
++++ b/src/game/progress.c
+@@ -180,11 +180,21 @@ void func_001115e0(void) {
+ 
+ /* func_00111600 (from auto/text_00110000_6.c). */
+ extern s8 D_002BCB68;
++#ifdef KH1_N3DS
++static int test_w = -1, test_r, test_k, test_seen; /* KH1_HOST_SET (func_00111660) */
++#endif
+ void func_00111600(s32 arg0, s32 arg1, s32 arg2) {
+     s32 var_a3;
+     s32 var_a5;
+     s8 *temp_v0;
+ 
++#ifdef KH1_N3DS
++    if (test_seen) { /* (a test: the story goes on from the point it was set to, and that room with it) */
++        extern int printf(const char *, ...);
++        printf("kh1-test: the story sets room %d %d to %d\n", (int)arg0, (int)arg1, (int)(s8)arg2);
++        if (test_w == arg0 && test_r == arg1 && (s8)arg2 != test_k) test_w = -1;
++    }
++#endif
+     if (arg0 != 0x14) {
+         var_a3 = 0;
+         var_a5 = 0;
+@@ -205,6 +215,15 @@ s8 func_00111660(s32 arg0, s32 arg1) {
+     s32 var_a4;
+     s8 *temp_v0;
+ 
++#ifdef KH1_N3DS /* a test: KH1_HOST_SET=world,room,set, that room as it is at that point of the story */
++    {
++        extern char *getenv(const char *);
++        extern int sscanf(const char *, const char *, ...);
++        static int asked;
++        if (!asked) { const char *e = getenv("KH1_HOST_SET"); asked = 1; if (!e || sscanf(e, "%d,%d,%d", &test_w, &test_r, &test_k) != 3) test_w = -1; }
++        if (test_w == arg0 && test_r == arg1) { test_seen = 1; return (s8)test_k; }
++    }
++#endif
+     var_a2 = 0;
+     var_a4 = 0;
+     if (arg0 > 0) {
+diff --git a/src/hand/vu0.c b/src/hand/vu0.c
+index a7bd15c8..38e44d82 100644
+--- a/src/hand/vu0.c
++++ b/src/hand/vu0.c
+@@ -195,7 +195,7 @@ void func_0010a4d8(s32 a0, s32 a1, s32 a2, s32 a3, s32 a4, s32 a5, s32 a6) {
+             t[2] = v[2];
+             t[3] = v[3];
+             PlatVu0Apply(p, m, t);
+-            q = 1.0f / p[3];
++            q = PlatVu0Rcp(p[3]);
+             __builtin_memcpy(d + 16, k, 16);
+             for (i = 0; i < 4; i++) {
+                 ((f32 *)d)[i] = c[i] * q;
+@@ -435,7 +435,7 @@ f32 func_00162c20(s32 a0) {
+     {
+         f32 *v = (f32 *)a0, q;
+         ret = PlatVu0Length3(v);
+-        q = 1.0f / ret;
++        q = PlatVu0Rcp(ret);
+         v[0] *= q;
+         v[1] *= q;
+         v[2] *= q;
+@@ -836,7 +836,7 @@ void func_001a9218(s32 a0, s32 a1) {
+     {
+         /* xy / |xy|; the VU0 code also stores a stale $vf31zw, left as it was */
+         f32 *d = (f32 *)a0, *v = (f32 *)a1;
+-        f32 q = 1.0f / PlatVu0Sqrt(v[0] * v[0] + v[1] * v[1]);
++        f32 q = PlatVu0Rcp(PlatVu0Sqrt(v[0] * v[0] + v[1] * v[1]));
+         d[0] = v[0] * q;
+         d[1] = v[1] * q;
+     }
+@@ -886,7 +886,7 @@ s32 func_001a9248(s32 a0, s32 a1, s32 a2) {
+         /* a2 by the matrix a1, xyz divided by w, to a0; the screen flags */
+         f32 *d = (f32 *)a0, q;
+         PlatVu0Apply(d, (f32 (*)[4])a1, (f32 *)a2);
+-        q = 1.0f / d[3];
++        q = PlatVu0Rcp(d[3]);
+         d[0] *= q;
+         d[1] *= q;
+         d[2] *= q;
+@@ -912,7 +912,7 @@ void func_001a92c8(s32 a0, s32 a1) {
+         : "memory");
+ #else
+     {
+-        f32 *v = (f32 *)a1, q = 1.0f / v[3];
++        f32 *v = (f32 *)a1, q = PlatVu0Rcp(v[3]);
+         s32 *d = (s32 *)a0;
+         d[0] = PlatVu0Ftoi4(v[0] * q);
+         d[1] = PlatVu0Ftoi4(v[1] * q);
+@@ -1125,7 +1125,7 @@ s32 func_001b99b8(s32 a0, s32 a1, s32 a2) {
+         for (i = 0; i < 4; i++) {
+             for (j = 0; j < 3; j++)
+                 r[i][j] = m[i][j] * -1.0f;
+-            q = 1.0f / PlatVu0Length3(r[i]);
++            q = PlatVu0Rcp(PlatVu0Length3(r[i]));
+             for (j = 0; j < 3; j++)
+                 r[i][j] = r[i][j] * q * m[i][3];
+             r[i][3] = 0.0f;
+diff --git a/src/hud/hudspr.nostrict_nofill.c b/src/hud/hudspr.nostrict_nofill.c
+index a4eb6e19..8d998432 100644
+--- a/src/hud/hudspr.nostrict_nofill.c
++++ b/src/hud/hudspr.nostrict_nofill.c
+@@ -26,6 +26,14 @@ s32 func_001f0638(s32, s32, s32, s32, s32, s32);
+ void func_0024aa48(void *, Spr6 *, void *);
+ s32 func_002388b8(Spr6 *, s32, s32);
+ 
++#ifdef KH1_N3DS
++/* port, the New 3DS (400 x 240; the owner: "hard to read"): a command's word is 14 lines high, 18 with the English font, which leaves its capitals six rows
++ * of this screen.  At 17 two of the font's 24 dots are one row, so none is lost and none is half of each.  A long one as large as its box lets it */
++s32 kh1_big_text = 1; /* KH1_N3DS_BIGTEXT=0: as the game has it */
++s32 func_001f0148(u8 *, s32);
++void *func_001f0758(void *, s32, s32, s32, s32, u8 *, s32);
++#define COMMAND_WIDE 82
++#endif
+ void func_00239558(s32 id, s32 x, s32 y, s32 c) {
+     Rgba col;
+     u8 v = c;
+@@ -33,6 +41,15 @@ void func_00239558(s32 id, s32 x, s32 y, s32 c) {
+     col.g = v;
+     col.b = v;
+     col.a = D_00650DD0 * 128.0f;
++#ifdef KH1_N3DS
++    if (kh1_big_text) {
++        u8 *s = (u8 *)func_00147808(func_001478c8(id)->x4);
++        s32 sz = 17;
++        while (sz > 14 && func_001f0148(s, sz) > COMMAND_WIDE) sz--;
++        D_006488F0 = func_001f0758(D_006488F0, 1, *(s32 *)&col, ((x * 16 + 0x7100) >> 4) - 0x700, ((y * 16 + 0x7420) >> 4) - 0x740 - (sz - 14) / 2 - (sz > 14), s, sz);
++        return;
++    }
++#endif
+     D_006488F0 = func_001f0638(D_006488F0, 1, *(s32 *)&col, ((x * 16 + 0x7100) >> 4) - 0x700,
+                                ((y * 16 + 0x7420) >> 4) - 0x740, func_00147808(func_001478c8(id)->x4));
+ }
+diff --git a/src/io/discfile.c b/src/io/discfile.c
+index d3fe2d35..b4aae0bf 100644
+--- a/src/io/discfile.c
++++ b/src/io/discfile.c
+@@ -42,6 +42,21 @@ void func_00120038(s32 *arg0) {
+ /* func_001200f8 (from auto/text_00120000_8.c). */
+ s32 strlen_200f8(s32) __asm__("strlen");
+ s32 func_001200f8(s32 arg0) {
++#ifdef KH1_N3DS
++    { /* KH1_HOST_SWAP=aw_1020:aw_1010, a test's: a file of the one name is the other's of the same kind (a character of another point of the story) */
++        extern char *getenv(const char *); extern char *strstr(const char *, const char *); extern unsigned strlen(const char *);
++        static char to[80], *e; static int asked;
++        if (!asked) { asked = 1; e = getenv("KH1_HOST_SWAP"); }
++        if (e && arg0) {
++            const char *const a = strstr((const char *)arg0, "aw_1020");
++            if (a && strlen(e) == 15 && strlen((const char *)arg0) < sizeof to) {
++                int i = 0; const char *q = (const char *)arg0; while ((to[i] = *q++)) i++;
++                for (i = 0; i < 7; i++) to[a - (const char *)arg0 + i] = e[8 + i];
++                arg0 = (void *)to;
++            }
++        }
++    }
++#endif
+     s32 temp_v0;
+     s32 var_a0;
+     s32 var_a3;
+diff --git a/src/menu/partyrow.c b/src/menu/partyrow.c
+index 25e53531..beea9008 100644
+--- a/src/menu/partyrow.c
++++ b/src/menu/partyrow.c
+@@ -5,6 +5,7 @@
+  * func_0020c070 all the members, func_0020c100 one, func_0020c150 the
+  * models (src/menu/partymdl.c), func_0020c168 the title D_003F3258[D_00640E28]. */
+ #include "common.h"
++#include "lang.h"
+ #include "data/pieces/D_00304BE8_s.h"
+ #include "data/pieces/D_003E3D68.h"
+ #include "data/pieces/D_003E3D70.h"
+@@ -21,10 +22,45 @@ void func_00208458(s32, s32, s32, u32, u32);
+ void func_00209e18(void *);
+ void func_0020be68(s32, s32, u32);
+ 
++#ifdef KH1_N3DS
++/* port, the New 3DS: the box's figures were 5 rows of this screen high and parts of them were missing (an MP of 3 of 3 read "= / 3").  Each drawn larger, a
++ * step of its own from the next (the font leaves half of a figure's place empty), so that three figures of three still fit their column; the lines a row
++ * further apart, the darkest colours lighter */
++extern s32 kh1_big_text;
++extern u16 D_003E8D40[]; /* the font's place of each ASCII character */
++static void word(s32 a0, s32 x, s32 y, const char *t, s32 sz, u32 col) { /* (func_001fa8b0, the ASCII one, takes its string and colour otherwise with the English patch) */
++    u8 b[8];
++    s32 i;
++    for (i = 0; t[i] && i < 7; i++) b[i] = (u8)(D_003E8D40[t[i] - 32] + (KH1_EN ? 29 : 32)); /* (the English font's letters lie three places before) */
++    b[i] = 0;
++    func_001f94f0(a0, 0, x, y, (s32)b, sz, col);
++}
++static void figures(s32 a0, s32 right, s32 y, s32 v, u32 col) {
++    s32 i = 0;
++    if (v < 0) v = 0;
++    do {
++        func_001fb428(a0, 1, 1, 0, right + 3 - i * 10, y, v % 10, 14, col);
++        v /= 10;
++    } while (v && ++i < 3);
++}
++#endif
+ void func_0020be68(s32 a0, s32 x, u32 k) {
+     s32 n = D_00304BE8->x48e[k];
+     u8 *t = &D_00304BE8->m[n].sub.lv;
+     E3D70 *e = &D_003E3D70.e3D70[n];
++#ifdef KH1_N3DS
++    if (kh1_big_text && D_003E3D68 > 1) {
++        func_001f94f0(a0, 2, x - 39, 4, func_001ee5f0(n), 14, 0x80A0A0A0);
++        figures(a0, x - 2, 24, *t, 0x8020B0B0);
++        figures(a0, x - 45, 37, e->x3c, 0x8050D050);
++        func_001f9438(a0, 0, x - 43, 37, 84, 13, 0x8050B050);
++        figures(a0, x - 2, 37, e->x40, 0x8050B050);
++        figures(a0, x - 45, 52, e->x44, 0x80FF8C6C);
++        func_001f9438(a0, 0, x - 43, 52, 84, 13, 0x80D0785C);
++        figures(a0, x - 2, 52, e->x48, 0x80D0785C);
++        return;
++    }
++#endif
+     func_001f94f0(a0, 2, x - 39, 5, func_001ee5f0(n), 13, 0x80808080);
+     func_001fb428(a0, 1, 3, 0, x - 2, 25, *t, 11, 0x80208080);
+     func_001fb428(a0, 1, 3, 0, x - 43, 39, e->x3c, 11, 0x8040a040);
+@@ -35,14 +71,55 @@ void func_0020be68(s32 a0, s32 x, u32 k) {
+     func_001fb428(a0, 1, 3, 0, x - 2, 53, e->x48, 11, 0x80943e3e);
+ }
+ 
++#ifdef KH1_N3DS
++/* port, the New 3DS (400 x 240): the box's figures are 11 lines high, 4 of the screen's, and an 8 cannot be told from a 3.  The window's
++ * own zoom (textwin.h: bit 0 of 0x48, 0x74 and 0x78, around its anchor) draws it larger, its lower right corner where it was.  Only
++ * for Sora alone: with company it would hide the others, or the menu, so it stays as the game has it */
++#include "text/textwin.h"
++static struct { s32 b0, b4, lo; f32 sx, sy; } was_c070;
++static void box_larger(TextWin *w) {
++    const f32 k = 1.45f;
++    was_c070.b0 = w->xb0;
++    was_c070.b4 = w->xb4;
++    was_c070.lo = w->u48.w.lo;
++    was_c070.sx = w->x74;
++    was_c070.sy = w->x78;
++    w->x74 = (was_c070.lo & 1 ? was_c070.sx : 1.0f) * k;
++    w->x78 = (was_c070.lo & 1 ? was_c070.sy : 1.0f) * k;
++    w->u48.w.lo |= 1;
++    w->xb0 -= (s32)(w->xb8 * (k - 1.0f) * 0.5f);
++    w->xb4 -= (s32)(w->xba * (k - 1.0f) * 0.5f);
++}
++static void box_back(TextWin *w) {
++    w->xb0 = was_c070.b0;
++    w->xb4 = was_c070.b4;
++    w->u48.w.lo = was_c070.lo;
++    w->x74 = was_c070.sx;
++    w->x78 = was_c070.sy;
++}
++#endif
++
+ void func_0020c070(s32 a0) {
+     u32 i;
+     s32 x = 105;
++#ifdef KH1_N3DS
++    if (D_003E3D68 == 1) box_larger((TextWin *)a0);
++#endif
+     func_00208458(a0, 0, 0, 0x80602020, D_003E3D68);
++#ifdef KH1_N3DS
++    if (kh1_big_text && D_003E3D68 > 1) {
++        word(a0, 4, 24, "LV", 13, 0x8020C0C0);
++        word(a0, 4, 37, "HP", 13, 0x8040C060);
++        word(a0, 4, 52, "MP", 13, 0x80E09050);
++    }
++#endif
+     for (i = 0; i < D_003E3D68; i++) {
+         func_0020be68(a0, x, i);
+         x += 79;
+     }
++#ifdef KH1_N3DS
++    if (D_003E3D68 == 1) box_back((TextWin *)a0);
++#endif
+ }
+ 
+ void func_0020c100(s32 a0, s32 k) {
+diff --git a/src/model/mdldraw.nostrict.c b/src/model/mdldraw.nostrict.c
+index 61c82019..925fcf3b 100644
+--- a/src/model/mdldraw.nostrict.c
++++ b/src/model/mdldraw.nostrict.c
+@@ -510,6 +510,28 @@ Ent59 *func_001617c0(Src17c0 *o) {
+ }
+ #undef func_00121e28
+ 
++#ifdef KH1_N3DS
++/* What a figure gets whose model file is not in memory (2026-12-31: one of the ending's, made after its film): the game then works with address 0, which
++ * the PS2 lets it read and write and this console does not.  A model of no bones, with room for whatever its motion writes; it draws nothing, as there. */
++void *kh1_no_model(void **mdl, void **none) {
++    static Ent59 e;
++    static Mdl59 m;
++    static M64_59 pose[256];
++    static u8 zero[256] __attribute__((aligned(16)));
++    memset(&m, 0, sizeof m);
++    e.x170 = &m;
++    e.x174 = (s32)zero;
++    e.x178 = (s32)zero;
++    e.x17c = (s32)zero;
++    e.x180 = (void *)zero;
++    e.x0 = &e.x170;
++    e.x150 = e.x154 = e.x158 = (void *)pose;
++    *mdl = &m;
++    *none = zero;
++    return &e;
++}
++#endif
++
+ /* func_00161a08 (from hand/nostrict/text_00140000_b04.c). */
+ typedef struct { u32 x0; u32 x4; s32 x8; u32 xc; s32 x10; u32 x14; s32 x18; u32 x1c; s32 x20; u32 x24; s32 x28; s32 x2c; s32 x30; s32 x34; } B4Hd;
+ typedef struct { u8 pad[3]; u8 x3; s32 x4; s32 x8; s32 xc; } B4Me;
+diff --git a/src/model/motion.nostrict.c b/src/model/motion.nostrict.c
+index 2c625636..14a38311 100644
+--- a/src/model/motion.nostrict.c
++++ b/src/model/motion.nostrict.c
+@@ -842,6 +842,9 @@ void func_00166570(G2Mtx pos, G2Mdl *o, f32 f) {
+         o->p154[i][3][1] += D_00574F10[1];
+         o->p154[i][3][2] += D_00574F10[2];
+     }
++#ifdef KH1_N3DS
++    { extern void kh1_blend_look(void *, f32); kh1_blend_look(o, f); } /* host/ovr/ik.c: a bone with no number */
++#endif
+ }
+ #undef D_00573F10
+ #undef func_001625c8
+diff --git a/src/obj/actor.nostrict.c b/src/obj/actor.nostrict.c
+index 1a2278cc..1a65ec74 100644
+--- a/src/obj/actor.nostrict.c
++++ b/src/obj/actor.nostrict.c
+@@ -466,6 +466,9 @@ C01Act *func_00124218(u32 id) {
+         if (id == -1) return 0;
+     }
+     d = func_001320a8(id);
++#ifndef KH1_PS2
++    if (!d) return 0; /* port (2026-12-31): as in objslot.c func_001560f8 */
++#endif
+     if (D_00350D7C > 0 && D_00350D7C < D_00350D80 + d->x59) return 0;
+     if (d->x54 == 16 && func_0015aac0(d)) return 0;
+     D_00350D80 += d->x59;
+diff --git a/src/obj/atkhit.nostrict.c b/src/obj/atkhit.nostrict.c
+index 42741dc8..91e4a55f 100644
+--- a/src/obj/atkhit.nostrict.c
++++ b/src/obj/atkhit.nostrict.c
+@@ -619,7 +619,7 @@ s32 func_0014b9e0(Src57 *s, f32 *a, f32 *b, f32 f0, f32 f1, Ent57 *tbl, s32 n) {
+     PlatVu0ScaleVectorXYZ(d, d, len);
+     zero = 0.0f;
+     PlatVu0CopyVector(p, a);
+-    f1 = (f1 - f0) / (d[3] / len);
++    f1 = PlatDivf(f1 - f0, PlatDivf(d[3], len));
+     do {
+         e->kind = (s32)(s->u.flags >> 12) & 3;
+         e->a4 = s->i34;
+diff --git a/src/obj/cylhit.nostrict.c b/src/obj/cylhit.nostrict.c
+index 61e5adbe..2365d077 100644
+--- a/src/obj/cylhit.nostrict.c
++++ b/src/obj/cylhit.nostrict.c
+@@ -12,6 +12,19 @@
+ #include "data/pieces/D_002BC0F0.h"
+ #include "data/pieces/D_00304BE8_s.h"
+ 
++/* port (2026-12-31, a black picture in a fight): the PS2's numbers have no infinity: a result beyond the largest is the largest, and that times 0 is 0.  Here a
++ * character of no width or no height, or two of which one stands exactly as high as the other reaches, gave an infinity, and that times 0 is no number */
++#ifdef KH1_PS2
++#define ee(x) (x)
++#else
++static __inline__ f32 ee(f32 x) {
++    union { f32 f; u32 u; } v;
++    v.f = x;
++    if ((v.u & 0x7F800000) == 0x7F800000) v.u = (v.u & 0x80000000) | 0x7F7FFFFF;
++    return v.f;
++}
++#endif
++
+ /* func_0015b4a8 (from hand/nostrict/text_00150000_h36.c). */
+ typedef struct { s32 type; f32 r; f32 h; s32 idx; f32 pos[4] __attribute__((aligned(16))); } Cyl;
+ s32 func_0015b4a8(Cyl *a, Cyl *b) {
+@@ -33,8 +46,8 @@ s32 func_0015b550(Cyl *a, Cyl *b) {
+     ad = fabsf(d[1]);
+     if (a->h + b->h <= ad) return 0;
+     if (b->h < ad) {
+-        ad = (ad - b->h) / a->h;
+-        rr = PlatSqrtf(1.0f - ad * ad) * a->r + b->r;
++        ad = PlatDivf(ad - b->h, a->h);
++        rr = PlatSqrtf(ee(1.0f - ee(ad * ad))) * a->r + b->r;
+     } else {
+         rr = a->r + b->r;
+     }
+@@ -50,8 +63,8 @@ s32 func_0015b6c0(Cyl *a, Cyl *b) {
+     d[1] = fabsf(d[1]);
+     if (a->h + b->h <= d[1]) return 0;
+     if (b->h < d[1]) {
+-        r = (d[1] - b->h) / a->h;
+-        r = PlatSqrtf(1.0f - r * r) * a->r;
++        r = PlatDivf(d[1] - b->h, a->h);
++        r = PlatSqrtf(ee(1.0f - ee(r * r))) * a->r;
+     } else r = a->r;
+     d[0] = fabsf(d[0]);
+     d[2] = fabsf(d[2]);
+@@ -63,8 +76,8 @@ s32 func_0015b6c0(Cyl *a, Cyl *b) {
+     s = r + b->r;
+     if (s <= d[2]) return 0;
+     if (b->r < d[2]) {
+-        rr = (d[2] - b->r) / r;
+-        rr = PlatSqrtf(1.0f - rr * rr) * r + b->r;
++        rr = PlatDivf(d[2] - b->r, r);
++        rr = PlatSqrtf(ee(1.0f - ee(rr * rr))) * r + b->r;
+     } else rr = s;
+     return d[0] < rr;
+ }
+@@ -87,8 +100,8 @@ s32 func_0015b7e8(Cyl *a, Cyl *b) {
+     r = a->r + b->r;
+     if (r <= d[2]) return 0;
+     if (b->r < d[2]) {
+-        rr = (d[2] - b->r) / a->r;
+-        rr = PlatSqrtf(1.0f - rr * rr) * a->r + b->r;
++        rr = PlatDivf(d[2] - b->r, a->r);
++        rr = PlatSqrtf(ee(1.0f - ee(rr * rr))) * a->r + b->r;
+     } else rr = r;
+     return d[0] < rr;
+ }
+@@ -247,14 +260,16 @@ void func_0015beb0(Cyl *a, Cyl *b, f32 *out) {
+     f32 sc[4];
+     f32 d[4];
+     f32 len;
+-    sc[0] = sc[2] = 1.0f / (a->r + b->r);
+-    sc[1] = 1.0f / (a->h + b->h);
++    sc[0] = sc[2] = PlatDivf(1.0f, a->r + b->r);
++    sc[1] = PlatDivf(1.0f, a->h + b->h);
+     PlatVu0SubVector(d, b->pos, a->pos);
+     PlatVu0MulVector(res, d, sc);
++    res[0] = ee(res[0]); res[1] = ee(res[1]); res[2] = ee(res[2]);
+     d[1] = 0.0f;
+-    len = res[0] * res[0] + res[2] * res[2];
++    len = ee(ee(res[0] * res[0]) + ee(res[2] * res[2]));
+     if (d[1] < len) {
+-        PlatVu0ScaleVector(out, res, (PlatSqrtf((1.0f - res[1] * res[1]) / len) - 1.0f) * (a->r + b->r + 5.0f));
++        PlatVu0ScaleVector(out, res, ee((PlatSqrtf(PlatDivf(ee(1.0f - ee(res[1] * res[1])), len)) - 1.0f) * (a->r + b->r + 5.0f)));
++        out[0] = ee(out[0]); out[2] = ee(out[2]);
+     } else {
+         out[0] = a->r + b->r + 5.0f;
+         out[2] = d[1];
+@@ -272,8 +287,8 @@ void func_0015bff8(Cyl *a, Cyl *b, f32 *out) {
+     l = PlatVu0InnerProduct(d, d);
+     if (0.0f < l) {
+         if (b->h < ad) {
+-            ad = (ad - b->h) / a->h;
+-            r = PlatSqrtf(1.0f - ad * ad) * a->r + b->r;
++            ad = PlatDivf(ad - b->h, a->h);
++            r = PlatSqrtf(ee(1.0f - ee(ad * ad))) * a->r + b->r;
+         } else {
+             r = a->r + b->r;
+         }
+@@ -314,8 +329,8 @@ void func_0015c1f8(Cyl *a, Cyl *b, f32 *out) {
+     d[1] = fabsf(d[1]);
+     r = b->h;
+     if (r < d[1]) {
+-        r = (d[1] - r) / a->h;
+-        r = PlatSqrtf(1.0f - r * r) * a->r;
++        r = PlatDivf(d[1] - r, a->h);
++        r = PlatSqrtf(ee(1.0f - ee(r * r))) * a->r;
+     } else {
+         r = a->r;
+     }
+@@ -323,8 +338,8 @@ void func_0015c1f8(Cyl *a, Cyl *b, f32 *out) {
+     e[2] = fabsf(d[2]);
+     if (e[2] < e[0]) {
+         if (b->r < e[2]) {
+-            rr = (e[2] - b->r) / r;
+-            rr = PlatSqrtf(1.0f - rr * rr) * r + b->r;
++            rr = PlatDivf(e[2] - b->r, r);
++            rr = PlatSqrtf(ee(1.0f - ee(rr * rr))) * r + b->r;
+         } else {
+             rr = r + b->r;
+         }
+@@ -334,8 +349,8 @@ void func_0015c1f8(Cyl *a, Cyl *b, f32 *out) {
+         out[2] = 0;
+     } else {
+         if (b->r < e[0]) {
+-            rr = (e[0] - b->r) / r;
+-            rr = PlatSqrtf(1.0f - rr * rr) * r + b->r;
++            rr = PlatDivf(e[0] - b->r, r);
++            rr = PlatSqrtf(ee(1.0f - ee(rr * rr))) * r + b->r;
+         } else {
+             rr = r + b->r;
+         }
+@@ -359,8 +374,8 @@ void func_0015c3a0(Cyl *a, Cyl *b, f32 *out) {
+     e[1] = fabsf(d[1]);
+     if (e[2] < e[0]) {
+         if (b->r < e[2]) {
+-            r = (e[2] - b->r) / a->r;
+-            r = PlatSqrtf(1.0f - r * r) * a->r + b->r;
++            r = PlatDivf(e[2] - b->r, a->r);
++            r = PlatSqrtf(ee(1.0f - ee(r * r))) * a->r + b->r;
+         } else {
+             r = a->r + b->r;
+         }
+@@ -370,8 +385,8 @@ void func_0015c3a0(Cyl *a, Cyl *b, f32 *out) {
+         out[2] = 0;
+     } else {
+         if (b->r < e[0]) {
+-            r = (e[0] - b->r) / a->r;
+-            r = PlatSqrtf(1.0f - r * r) * a->r + b->r;
++            r = PlatDivf(e[0] - b->r, a->r);
++            r = PlatSqrtf(ee(1.0f - ee(r * r))) * a->r + b->r;
+         } else {
+             r = a->r + b->r;
+         }
+diff --git a/src/obj/damage.nostrict.c b/src/obj/damage.nostrict.c
+index 107ca8ba..71027d9c 100644
+--- a/src/obj/damage.nostrict.c
++++ b/src/obj/damage.nostrict.c
+@@ -71,6 +71,9 @@ s32 func_001349d0(E19 *e, A19 *m) {
+         }
+         break;
+     }
++#ifdef KH1_N3DS
++    { extern int kh1_test_hit(void *actor, int v); if (v < 0) v = kh1_test_hit(e, v); } /* (host/n3ds/main.c: a test's) */
++#endif
+     func_00141468(e, v);
+     return e->f6c->f3c;
+ }
+diff --git a/src/obj/lookat.c b/src/obj/lookat.c
+index 0c39ec4e..37a26ae9 100644
+--- a/src/obj/lookat.c
++++ b/src/obj/lookat.c
+@@ -5,6 +5,7 @@
+  * files). Read from the code, not proved by a boot (docs/modules.md "Session
+  * 53"). */
+ #include "common.h"
++#include "platform/math.h"
+ #include "platform/vu.h"
+ #include "data/bss_0054.h"
+ #include "data/types/text_00140000_h9_p.h"
+@@ -101,7 +102,7 @@ void func_0014f9b0(W9Ent *e, f32 *src, f32 t) {
+     PlatVu0CopyVector(e->x1f0, src);
+     if (0.0f < t) {
+         e->x1f0[3] = 0.0f;
+-        e->x45c = 1.0f / t;
++        e->x45c = PlatDivf(1.0f, t);
+     } else {
+         e->x45c = 0.0f;
+         e->x1f0[3] = 1.0f;
+@@ -159,7 +160,7 @@ void func_0014fa38(W9Ent_4fa38 *e, f32 t) {
+     if ((s32)(e->x470 >> 33) & 1) {
+         if (0.0f < t) {
+             e->x470 |= (u64)1 << 33;
+-            e->x45c = -e->x1f0[3] / t;
++            e->x45c = PlatDivf(-e->x1f0[3], t);
+         } else {
+             e->x470 &= ~((u64)1 << 33);
+         }
+diff --git a/src/obj/lookat.nostrict.c b/src/obj/lookat.nostrict.c
+index 1754fba4..501ed5e6 100644
+--- a/src/obj/lookat.nostrict.c
++++ b/src/obj/lookat.nostrict.c
+@@ -81,7 +81,7 @@ void func_0014fe48(B4Ent *e) {
+     PlatVu0Normalize(e->x450, e->x450);
+     if (e->x450[2] <= -1.0f) return;
+     c = -cosf(e->x6c->x28);
+-    if (e->x450[2] < c) e->x450[3] = (-1.0f - e->x450[2]) / (-1.0f - c);
++    if (e->x450[2] < c) e->x450[3] = PlatDivf(-1.0f - e->x450[2], -1.0f - c);
+     else e->x450[3] = 1.0f;
+     if (e->x130->x4c == 507) {
+         PlatVu0CopyMatrix(m, e->xd0);
+diff --git a/src/obj/objbone.c b/src/obj/objbone.c
+index 54f43bde..e84eb39e 100644
+--- a/src/obj/objbone.c
++++ b/src/obj/objbone.c
+@@ -86,7 +86,17 @@ void func_00131438(W6Obj *o) {
+ 
+ /* func_00131498 (from hand/text_00130000_h6.c). */
+ void func_001321a0(W6Slot *s, void *a);
++#ifndef KH1_PS2
++/* port (2026-12-30): a scene's script gives these two orders to a character who is not there (Wonderland's second room entered without the scenes before
++ * it: its object 0).  The PS2 has memory at 0 and nothing comes of it; elsewhere the write is the program's end.  So such an order goes to a character
++ * nobody sees */
++static W6Obj obj_nobody;
++#define OBJ_OR_NOBODY(o) do { if (!(o)) (o) = &obj_nobody; } while (0)
++#else
++#define OBJ_OR_NOBODY(o) do { } while (0)
++#endif
+ void func_00131498(W6Obj *o, void *a) {
++    OBJ_OR_NOBODY(o);
+     if (o->s1e0.a == 0) {
+         o->s1e0 = o->s1d0;
+     }
+@@ -96,6 +106,7 @@ void func_00131498(W6Obj *o, void *a) {
+ 
+ /* func_00131500 (from hand/text_00130000_h6.c). */
+ void func_00131500(W6Obj *o) {
++    OBJ_OR_NOBODY(o);
+     if ((s32)(o->u160.bits >> 5) & 1) {
+         o->s1d0 = o->s1e0;
+         o->s1e0.a = 0;
+diff --git a/src/obj/objmove.c b/src/obj/objmove.c
+index fe910482..36104495 100644
+--- a/src/obj/objmove.c
++++ b/src/obj/objmove.c
+@@ -7,6 +7,7 @@
+  * the sibling files). Read from the code, not proved by a boot
+  * (docs/modules.md "Session 53"). */
+ #include "common.h"
++#include "platform/math.h"
+ #include "platform/vu.h"
+ #include "data/bss_0052.h"
+ #include "data/bss_0053.h"
+@@ -370,8 +371,8 @@ void func_00143660(Ch *a, f32 *dir, Ch *b, f32 *out) {
+     } else if (!func_001425d0(b)) {
+         fa = a->p130->f18;
+         fb = b->p130->f18;
+-        PlatVu0ScaleVector(t, out, fa / (fa + fb));
+-        PlatVu0ScaleVector(out, t, fb / fa);
++        PlatVu0ScaleVector(t, out, PlatDivf(fa, fa + fb)); /* port: a weight of 0 gave 0 times an infinity, no number, as the way pushed */
++        PlatVu0ScaleVector(out, t, PlatDivf(fb, fa));
+         PlatVu0AddVector(b->v120, b->v120, t);
+     }
+ }
+diff --git a/src/obj/objslot.c b/src/obj/objslot.c
+index 54f814c3..c5347695 100644
+--- a/src/obj/objslot.c
++++ b/src/obj/objslot.c
+@@ -46,6 +46,9 @@ void func_00155760(s32 arg0) {
+ s32 func_001320a8();
+ #define func_00155760 ((M2C_UNK (*)(s32)) func_00155760)
+ void func_001557b0(u32 a) {
++#ifndef KH1_PS2
++    if (!func_001320a8(a)) return; /* port (2026-12-31): as in func_001560f8 */
++#endif
+     func_00155760(func_001320a8(a));
+ }
+ #undef func_00155760
+@@ -251,8 +254,13 @@ extern u8 D_00FE0000_001560f8[] __asm__("D_00FE0000");
+ #define func_001320a8 ((W9Obj55 *(*)(s32 a)) func_001320a8)
+ s32 func_001560f8(s32 a0, s32 a1) {
+     W9Obj55 *o = func_001320a8(a0);
+-    s32 k = o->x55;
++    s32 k;
+     W9Task *t;
++#ifndef KH1_PS2
++    if (!o) return 0; /* port (2026-12-31): a figure that is in no list any more: the room was left while its file was asked for (the Second District, entered again and
++                       * again).  The PS2 reads its own memory at 0x55 and goes on; the 3DS has none there */
++#endif
++    k = o->x55;
+     if (k < 0) return 0;
+     D_00550400[k].h.b.b3 = 0;
+     o->x8 = D_00FE0000 + (k << 18);
+diff --git a/src/obj/objtask.nostrict.c b/src/obj/objtask.nostrict.c
+index a8a3fa3b..da084661 100644
+--- a/src/obj/objtask.nostrict.c
++++ b/src/obj/objtask.nostrict.c
+@@ -92,47 +92,79 @@ extern void func_0012c760(O15 *);
+ extern void func_00137868(O15 *);
+ #define func_00137ab8 ((void (*)(O15 *)) func_00137ab8)
+ #define func_00136d38 ((void (*)(O15 *)) func_00136d38)
++#ifndef KH1_PS2
++/* port (2026-12-31, host/n3ds/nanwatch.h): after each step of a character's frame its place and direction (+0x10 to +0x3C) are asked whether they are
++ * numbers; a step that made one none is told of by its number, and they are what they were when the frame began before any other character reads them */
++extern void kh1_nan_step(void *, const u32 *, s32) __attribute__((weak));
++static __inline__ s32 nan_in(const u32 *w) {
++    s32 k, bad = 0;
++    for (k = 0; k < 12; k++) bad |= (w[k] & 0x7FFFFFFF) > 0x7F800000;
++    return bad;
++}
++#define NAN_FROM(o) u32 nan_was[12]; { s32 k; for (k = 0; k < 12; k++) nan_was[k] = ((const u32 *)(o))[4 + k]; }
++#define NAN_STEP(n) if (nan_in((const u32 *)o + 4) && kh1_nan_step) kh1_nan_step(o, nan_was, n);
++#else
++#define NAN_FROM(o)
++#define NAN_STEP(n)
++#endif
+ s32 func_00137ea8(T15 *t) {
+     O15 *o = t->f10;
+     void *e;
++    NAN_FROM(o)
+ 
+     (*(O15 **)&D_00304AD8) = o;
++    NAN_STEP(0)
+     func_00137990(o);
+     func_00137a20(o);
++    NAN_STEP(1)
+     if (o->f488 && (o->f488->f14 & 3) != 1) o->f488 = 0;
+     func_00137db0(o);
++    NAN_STEP(2)
+     if (func_001375d8(o)) o->f88 &= ~1;
++    NAN_STEP(3)
+     if (!o->b33 && (o->f0 & 0x8000)) {
+         if (o->f88 & 1) {
+             if (o->f408 && o->f3ec && ((o->f3ec->d8 >> 38) & 0xf) == 9) {
+                 e = func_00134928(o);
+                 o->f408(o, e);
+                 func_001350d0(e);
++                NAN_STEP(4)
+             }
+             o->f3e4 -= D_002BBDFC;
+             if (o->f3e4 <= 0.0f) o->f88 &= ~1;
+         } else {
+             o->f2c = 0;
+             func_00131b50(o);
++            NAN_STEP(5)
+             if (o->f440) func_001342c8(o);
++            NAN_STEP(6)
+             func_00137748(o);
++            NAN_STEP(7)
+             if (!(((*(u32 *)&D_002C5960) >> 2) & 1) && t->f14) t->f14(o);
++            NAN_STEP(8)
+             o->f8 = 0;
+             o->f0 &= ~0x400;
+             func_0014fe48(o);
++            NAN_STEP(9)
+             func_00137cf8(o);
++            NAN_STEP(10)
+             func_00137d40(o);
++            NAN_STEP(11)
+             func_001441b8(o);
++            NAN_STEP(12)
+         }
+         if (o->f8c > 0) func_00137ab8(o);
+         else func_00136d38(o);
++        NAN_STEP(13)
+         if (o->b39) func_00137c70(o);
++        NAN_STEP(14)
+         o->b34 = 1;
+         D_0052AA70[D_0052AA68++] = o;
+     } else {
+         PlatVu0CopyVector(&o->f120.x, &D_002C58B0);
+     }
+     if (o->f14c) func_0012c760(o);
++    NAN_STEP(15)
+     if (o->b33) {
+         func_00137868(o);
+         return 4;
+diff --git a/src/obj/roomobj.c b/src/obj/roomobj.c
+index fbfa02cf..8bcbddb2 100644
+--- a/src/obj/roomobj.c
++++ b/src/obj/roomobj.c
+@@ -215,6 +215,12 @@ void func_001238c0(W32Obj *o, f32 a, f32 b);
+ #define func_00167f68 ((void (*)(s32 a, void *b)) func_00167f68)
+ void func_00132260(W32Obj *o, W32Hdr *h, W32Hdr *g) {
+     o->x154 = (u8 *)h + h->off[0];
++#ifdef KH1_N3DS
++    if (*(u32 *)o->x154 != 0x4A424F4D) { /* no model there (mdldraw.nostrict.c kh1_no_model) */
++        extern void *kh1_no_model(void **mdl, void **none);
++        o->x15c = (s32)kh1_no_model((void **)&o->x158, (void **)&o->x1d4);
++    } else
++#endif
+     func_00162070(o->x154, &o->x158, &o->x1d4, &o->x15c);
+     func_001321a0(&o->x1d0, g);
+     if (h->off[2] - h->off[1] > 0) o->x68 = (s32)h + h->off[1];
+diff --git a/src/obj/roomobj.nostrict.c b/src/obj/roomobj.nostrict.c
+index 96837f57..e04f9faf 100644
+--- a/src/obj/roomobj.nostrict.c
++++ b/src/obj/roomobj.nostrict.c
+@@ -91,6 +91,20 @@ s32 func_001323a0(E16 *e, Hdr16 *h) {
+     case 7:
+         return func_0013b9c8(e);
+     default:
++#ifdef KH1_N3DS
++        { /* the model's file is not there, or something else has been loaded over it: nothing of it is believed (mdldraw.nostrict.c kh1_no_model) */
++            static Hdr16 none[4];
++            u32 at = (u32)h->o[0];
++            if (at >= 0x800000 || (at & 3) || *(u32 *)((u8 *)h + at) != 0x4A424F4D) {
++                extern unsigned long kh1_host_frame(void);
++                int printf(const char *, ...);
++                static int told;
++                if (told < 24) { told++; printf("kh1-actor: frame %lu: figure %08x has no model at %p: it is given an empty one\n", kh1_host_frame(), (unsigned)((s32 *)e)[1], (void *)h); }
++                func_00132260(e, none, 0);
++                break;
++            }
++        }
++#endif
+         func_00132260(e, h, func_001559a8(h));
+         break;
+     }
+diff --git a/src/ppp/ryjmb.nostrict.c b/src/ppp/ryjmb.nostrict.c
+index 2b474741..6e09493c 100644
+--- a/src/ppp/ryjmb.nostrict.c
++++ b/src/ppp/ryjmb.nostrict.c
+@@ -98,6 +98,28 @@ CONTEXT_ONLY s8 func_0019bb40(u8 a) {
+ #define R func_0019baf8()
+ /* rodata (jump tables at 0x0048FBF0) */
+ #define TAIL(E) { v = tbl[E]; t = v.x; p->pos[0] = (f32)t * key->sc[0]; u = v.y; p->pos[1] = (f32)u * key->sc[1]; p->pos[2] = (f32)v.z * key->sc[2]; }
++#ifdef KH1_N3DS
++/* 2026-12-31: a particle's heading is one direction turned about Z, Y and X by three random angles: three sines and cosines and three products of matrices at each
++ * birth, which the PS2's vector unit did in passing.  Atlantica's 9,15 has some thousands of births a picture: 35 ms of the game's core.  The same turns on the
++ * vector alone, the sine and cosine by their series within a quarter turn (off by less than 1e-6; the angles are random) */
++static void mg_sincos(f32 a, f32 *s, f32 *c) { /* |a| <= pi and a little */
++    s32 k = (s32)(a * 0.636619772f + (a < 0.0f ? -0.5f : 0.5f));
++    f32 x = a - (f32)k * 1.57079637f, y = x * x, u, v;
++    u = x * (1.0f + y * (-0.16666667f + y * (0.0083333310f + y * -0.00019840874f)));
++    v = 1.0f + y * (-0.5f + y * (0.041666664f + y * (-0.0013888397f + y * 0.0000247609f)));
++    if (k & 1) { f32 t = u; u = v; v = -t; }
++    if (k & 2) { u = -u; v = -v; }
++    *s = u;
++    *c = v;
++}
++static void mg_turn(f32 *d, const f32 *r, const f32 *v) { /* v by PlatVu0RotMatrix(1, r) */
++    f32 s, c, x = v[0], y = v[1], z = v[2], t;
++    mg_sincos(r[2], &s, &c); t = x * c - y * s; y = x * s + y * c; x = t;
++    mg_sincos(r[1], &s, &c); t = x * c + z * s; z = z * c - x * s; x = t;
++    mg_sincos(r[0], &s, &c); t = y * c - z * s; z = y * s + z * c; y = t;
++    d[0] = x; d[1] = y; d[2] = z; d[3] = v[3];
++}
++#endif
+ void func_0019bbf0(MgObj *obj, s32 keyi, MgE *e, MgPart *p, void *a, MgB *b) {
+     f32 vec[4] __attribute__((aligned(16)));
+     f32 ang[4] __attribute__((aligned(16)));
+@@ -126,9 +148,13 @@ void func_0019bbf0(MgObj *obj, s32 keyi, MgE *e, MgPart *p, void *a, MgB *b) {
+             ang[0] = 0.0f;
+             ang[1] = 0.0f;
+         }
++#ifdef KH1_N3DS
++        mg_turn(p->dir, ang, vec);
++#else
+         PlatVu0UnitMatrix(m);
+         PlatVu0RotMatrix(m, m, ang);
+         PlatVu0ApplyMatrix(p->dir, m, vec);
++#endif
+         p->dir[0] *= key->sc[0];
+         p->dir[1] *= key->sc[1];
+         p->dir[2] *= key->sc[2];
+diff --git a/src/sound/objse.nostrict.c b/src/sound/objse.nostrict.c
+index af140f33..ed8f8a28 100644
+--- a/src/sound/objse.nostrict.c
++++ b/src/sound/objse.nostrict.c
+@@ -200,7 +200,14 @@ Rec12 *func_001477c8(s32);
+ void func_00157a30(Act *a, s32 k, Act *b) {
+     s32 cand[5];
+     s32 n = 0;
++#ifdef KH1_PS2
+     Rec12 *t = func_001477c8(D_003519B0[a->x130->x4c]) + k;
++#else
++    /* port (2026-12-31): the table is the party's, twelve; an enemy's kind (up to some 420) reads what lies behind it, nearly always 0.  Where that is no
++     * place in the records (1.0 in the World of Chaos's cores: an address the 3DS has not, the game would stop), 0 as well */
++    u32 at = (u32)D_003519B0[a->x130->x4c];
++    Rec12 *t = func_001477c8(at < 0x13F00 ? (s32)at : 0) + k;
++#endif
+     s32 r = func_00176850() * 100.0f;
+     s32 i;
+     s32 v;
+diff --git a/src/sound/sndctl.c b/src/sound/sndctl.c
+index 55e2cbb9..5dbe48c1 100644
+--- a/src/sound/sndctl.c
++++ b/src/sound/sndctl.c
+@@ -1042,9 +1042,15 @@ void func_0011e220(s32 arg0, s32 arg1, s32 arg2, s32 arg3) {
+ /* func_0011e248 (from hand/text_00110000_h30.c). */
+ s32 func_00157090(void);
+ s32 func_001ecd08(s32, s32, s32);
++#ifdef KH1_N3DS
++extern volatile int kh1_snd_nowait; /* host/n3ds/main.c: a test's, the waits for sounds to end pass at once */
++#endif
+ s32 func_0011e248(s32 a0) {
+     s32 i, r;
+     Pair *p;
++#ifdef KH1_N3DS
++    if (kh1_snd_nowait) return 0;
++#endif
+     if (func_00157090()) return 8;
+     if (a0 == 0) {
+         if (D_004E3A18) return 9;
+@@ -1078,6 +1084,9 @@ s32 func_0011e340(s32 a0) {
+ s32 func_0011e368(s32 a0, s32 a1) {
+     s32 i, r;
+     Slot12 *p = D_004E3454;
++#ifdef KH1_N3DS
++    if (kh1_snd_nowait) return 0;
++#endif
+     if (a0 == -1) {
+         if (D_004E3A1C) return 1;
+         r = func_001ecb08(-8, -1, -1);
+diff --git a/src/text/winlist.nostrict.c b/src/text/winlist.nostrict.c
+index aa4d060e..f9ffd2cc 100644
+--- a/src/text/winlist.nostrict.c
++++ b/src/text/winlist.nostrict.c
+@@ -99,6 +99,9 @@ void func_00208458(TextWin *o, s32 x, s32 y, u32 col, s32 n) {
+     q->x0 = X + 32; q->y0 = Y + 352; q->z0 = 0x100000; q->f0 = 0x8000;
+     q->u1 = 3096; q->v1 = 1080;
+     q->x1 = X + 432; q->y1 = Y + 1072; q->z1 = 0x100000; q->f1 = 0;
++#ifdef KH1_N3DS
++    { extern s32 kh1_big_text; if (kh1_big_text && n > 1) q->x1 = q->x0; } /* port: its LV, HP and MP are four rows high here; written as words (src/menu/partyrow.c) */
++#endif
+     q->tag4 = (n + 1) | 0x8000 | (0xc08dULL << 46);
+     q->regs4 = 1102;
+     c = func_001edd88(0x80602020, x90);
+diff --git a/src/util/heap.c b/src/util/heap.c
+index 2987690f..216e7e8e 100644
+--- a/src/util/heap.c
++++ b/src/util/heap.c
+@@ -97,6 +97,9 @@ Block *func_00121de0(u32 addr) {
+ }
+ 
+ /* func_00121e28 (from hand/text_00110000_h4.c). */
++#ifndef KH1_PS2
++s32 kh1_block_raw; /* port (2026-12-31): set by a caller that writes all of the next block itself (host/ovr/mdl.c): not zeroed first */
++#endif
+ u32 func_00121e28(u32 size, u32 *out) {
+     Block *b, *p;
+     size = (size + 127) & ~127;
+@@ -109,6 +112,20 @@ u32 func_00121e28(u32 size, u32 *out) {
+     b->f0 = 0;
+     b->next = p->next;
+     p->next = (u32)b;
++#ifndef KH1_PS2
++    /* port (2026-12-30, Sora without his left leg in Traverse Town, a console's build 35): a new block starts as zeros.  The game leaves some words of
++     * its blocks unset and reads them: the fourth number of a bone's place (x150's), in the hips that turn towards a joint.  On the EE any leftover
++     * times 0 is 0; here one that reads as no number (-1 is one) makes the whole limb none, until the motion no longer asks for that hip.
++     * KH1_HOST_POISON=1, a test: such numbers everywhere in the new blocks instead */
++    {
++        extern char *getenv(const char *);
++        static s32 ask, on;
++        if (!ask) { ask = 1; on = getenv("KH1_HOST_POISON") != 0; }
++        if (on) { u32 i; for (i = 0; i < size / 4; i++) ((u32 *)b->addr)[i] = 0x7FA00000u | (i & 0xFFFFF); }
++        else if (kh1_block_raw) kh1_block_raw = 0;
++        else __builtin_memset((void *)b->addr, 0, size);
++    }
++#endif
+     return b->addr;
+ }
+ 
+diff --git a/src/util/proc.c b/src/util/proc.c
+index da25485a..6b64529c 100644
+--- a/src/util/proc.c
++++ b/src/util/proc.c
+@@ -119,6 +119,10 @@ loop_2:
+ /* func_0011f130 (from hand/text_00110000_h30.c). */
+ void func_0015f010(void);
+ #define func_0011f058 ((TNode *(*)(TPool *, TNode *)) func_0011f058)
++#ifdef KH1_N3DS
++/* which of the game's tasks runs (the outermost, the innermost), for the log's profile (host/n3ds/main.c sampler) */
++u32 kh1_task_top, kh1_task_in;
++#endif
+ s32 func_0011f130(TPool *p, u32 mask) {
+     TNode *prev = 0;
+     TNode *n;
+@@ -126,7 +130,18 @@ s32 func_0011f130(TPool *p, u32 mask) {
+     s32 r;
+     for (n = p->head; n; n = n->next) {
+         if ((n->mask & mask) != mask) continue;
++#ifdef KH1_N3DS
++        {
++            const u32 top = kh1_task_top, in = kh1_task_in;
++            kh1_task_in = (u32)n->fn;
++            if (!top) kh1_task_top = kh1_task_in;
++            r = n->fn(n);
++            kh1_task_top = top;
++            kh1_task_in = in;
++        }
++#else
+         r = n->fn(n);
++#endif
+         func_0015f010();
+         n->flags &= ~0x10;
+         if (r & 4) {
+diff --git a/src/util/vecutil.c b/src/util/vecutil.c
+index f3c6f7b8..ca7a032e 100644
+--- a/src/util/vecutil.c
++++ b/src/util/vecutil.c
+@@ -96,7 +96,7 @@ f32 func_00120ef0(f32 *arg0, s32 arg1, void *arg2) {
+ 
+     M2C_FIELD(arg2, f32 *, 0xC) = 1.0f;
+     PlatVu0ApplyMatrix(arg0, arg1, arg2);
+-    temp_f20 = 1.0f / M2C_FIELD(arg0, f32 *, 0xC);
++    temp_f20 = PlatDivf(1.0f, M2C_FIELD(arg0, f32 *, 0xC));
+     var_v0 = arg0;
+     var_v1 = 2;
+     do {
+diff --git a/src/util/vmath.c b/src/util/vmath.c
+index 0abe4989..cf6ae8f6 100644
+--- a/src/util/vmath.c
++++ b/src/util/vmath.c
+@@ -26,6 +26,7 @@
+  * The libvu0 calls use their names (docs/sdk.md "Session 45").  Read from
+  * the code, not proved by a boot. */
+ #include "common.h"
++#include "platform/math.h"
+ #include "platform/vu.h"
+ #include "data/types/shared.h"
+ #include "data/types/fvec.h"
+@@ -178,8 +179,8 @@ void func_001becb8(f32 (*m)[4], f32 *v, s32 neg) {
+     }
+     ny = -v[1];
+     l = sqrtf(1.0f - v[1] * v[1]);
+-    a = v[0] / l;
+-    b = v[2] / l;
++    a = PlatDivf(v[0], l); /* port: the EE's div.s, whose x / 0 is the largest number */
++    b = PlatDivf(v[2], l);
+     m[1][1] = l;
+     m[0][1] = 0;
+     m[0][3] = 0;
+diff --git a/src/vm/stackvm.nostrict.c b/src/vm/stackvm.nostrict.c
+index 9a2efd6b..4a3a21ad 100644
+--- a/src/vm/stackvm.nostrict.c
++++ b/src/vm/stackvm.nostrict.c
+@@ -21,6 +21,31 @@ typedef struct {
+ 
+ void *memcpy(void *, const void *, u32);
+ 
++#ifdef KH1_N3DS
++/* A script asks where somebody stands who is not there: the address is 0x10 or its like.  The PS2 has memory there and nothing happens; the 3DS has none, and the
++ * game would end (seen in the Trickmaster's fight, Halloween Town 10,5 and Agrabah 8,20, 2026-12-31).  So the first 4 KiB are memory here too: this */
++u8 kh1_low[0x1000 + 64] __attribute__((aligned(16)));
++u32 kh1_low_n;
++static void *low(s32 a) { if ((u32)a >= 0x1000) return (void *)a; kh1_low_n++; return kh1_low + a; }
++/* the library's functions on vectors take addresses (src/vm/objscmd.c func_00128ff8 to func_00129210): which of their arguments are some */
++void func_00128ff8(void *), func_00129020(void *), func_00129048(s32 *), func_00129068(void *), func_001290d8(void *), func_00129148(void *), func_00129198(void *), func_001291e8(void *);
++void func_00129210(void *), func_00129240(void *), func_00129388(void *), func_00129530(void *), func_00129850(void *), func_0012a718(void *);
++static void low_args(void (*fn)(s32 *), s32 *a) {
++    typedef void (*F)(s32 *);
++    u32 m;
++    if ((fn == (F)func_00129240 || fn == (F)func_0012a718) && (u32)a[3] < 0x1000) a[3] = (s32)low(a[3]); /* (a place of somebody else's: the fourth) */
++    if ((u32)a[0] >= 0x1000 && (u32)a[1] >= 0x1000) return; /* (nearly always) */
++    if (fn == (F)func_00128ff8 || fn == (F)func_00129020 || fn == (F)func_00129148 || fn == (F)func_00129198 || fn == (F)func_00129210) m = 3;
++    else if (fn == (F)func_00129388 || fn == (F)func_00129530 || fn == (F)func_00129850) m = 2; /* (the first is himself) */
++    else if (fn == (F)func_00129048 || fn == (F)func_00129068 || fn == (F)func_001290d8 || fn == (F)func_001291e8) m = 1;
++    else return;
++    if (m & 1) a[0] = (s32)low(a[0]);
++    if (m & 2) a[1] = (s32)low(a[1]);
++}
++#else
++#define low(a) ((void *)(a))
++#endif
++
+ void func_0013cec8(SVm *q, void *src, u32 n) {
+     memcpy(q->sp, src, n);
+     q->sp += n >> 2;
+@@ -92,7 +117,7 @@ s32 func_0013cfe8(SVm *vm, void (*cb)(void *), void *arg)
+                 op = func_0013cfc0(vm);
+                 b = (s32)vm->sp;
+                 func_0013cf28(vm, t.i);
+-                memcpy((void *)t.i[0], (void *)b, op);
++                memcpy(low(t.i[0]), (void *)b, op);
+                 break;
+             case 8:
+                 return -1;
+@@ -205,7 +230,7 @@ s32 func_0013cfe8(SVm *vm, void (*cb)(void *), void *arg)
+                 case 2: b = *vm->fp; break;
+                 }
+                 b += *vm->pc++;
+-                func_0013cec8(vm, (void *)b, ((u16)op >> 8) * 4);
++                func_0013cec8(vm, low(b), ((u16)op >> 8) * 4);
+                 break;
+             }
+             break;
+@@ -261,7 +286,7 @@ s32 func_0013cfe8(SVm *vm, void (*cb)(void *), void *arg)
+             break;
+         case 10:
+             func_0013cf28(vm, &b);
+-            func_0013cec8(vm, (void *)b, ((u16)op >> 8) * 4);
++            func_0013cec8(vm, low(b), ((u16)op >> 8) * 4);
+             break;
+         case 11:
+             e = &vm->nat[((u16)op >> 6) & 3][(u16)op >> 8];
+@@ -269,6 +294,9 @@ s32 func_0013cfe8(SVm *vm, void (*cb)(void *), void *arg)
+             for (i = 0; i < n; i++) {
+                 func_0013cf28(vm, &args[n - 1 - i]);
+             }
++#ifdef KH1_N3DS
++            low_args(e->fn, args);
++#endif
+             e->fn(args);
+             if (*(u32 *)&e->n & 0x40000000) {
+                 func_0013cec8(vm, args, 4);
+diff --git a/src/vm/vm_lib.c b/src/vm/vm_lib.c
+index e337c756..cbc1e6b1 100644
+--- a/src/vm/vm_lib.c
++++ b/src/vm/vm_lib.c
+@@ -203,19 +203,19 @@ s32 func_001cd830(VmRec *vm) {
+ 
+ s32 func_001cd8b0(VmRec *vm) {
+     vm->sp++;
+-    vm->stk[vm->sp] = vm->obj->pos[0];
++    vm->stk[vm->sp] = VMO(vm)->pos[0];
+     return 2;
+ }
+ 
+ s32 func_001cd8e0(VmRec *vm) {
+     vm->sp++;
+-    vm->stk[vm->sp] = vm->obj->pos[1];
++    vm->stk[vm->sp] = VMO(vm)->pos[1];
+     return 2;
+ }
+ 
+ s32 func_001cd910(VmRec *vm) {
+     vm->sp++;
+-    vm->stk[vm->sp] = vm->obj->pos[2];
++    vm->stk[vm->sp] = VMO(vm)->pos[2];
+     return 2;
+ }
+ 
+@@ -708,9 +708,9 @@ s32 func_001cf210(VmRec *vm) {
+         m.type = 23;
+         m.val = (u32)(vm->stk[vm->sp] * 2);
+         m.x = vm->x0;
+-        m.v[0] = vm->obj->f370.col[0] * 0.0078125f;
+-        m.v[1] = vm->obj->f370.col[1] * 0.0078125f;
+-        m.v[2] = vm->obj->f370.col[2] * 0.0078125f;
++        m.v[0] = VMO(vm)->f370.col[0] * 0.0078125f;
++        m.v[1] = VMO(vm)->f370.col[1] * 0.0078125f;
++        m.v[2] = VMO(vm)->f370.col[2] * 0.0078125f;
+         m.v[3] = 1.0f;
+         func_001c4640(&m);
+     }
+@@ -828,13 +828,13 @@ s32 func_001cf838(VmRec *vm) {
+ }
+ 
+ s32 func_001cf890(VmRec *vm) {
+-    func_00135978(vm->obj, vm->stk[vm->sp - 1], vm->stk[vm->sp]);
++    func_00135978(VMO(vm), vm->stk[vm->sp - 1], vm->stk[vm->sp]);
+     vm->sp -= 2;
+     return 2;
+ }
+ 
+ s32 func_001cf8e8(VmRec *vm) {
+-    func_001359c0(vm->obj, vm->stk[vm->sp - 1], vm->stk[vm->sp]);
++    func_001359c0(VMO(vm), vm->stk[vm->sp - 1], vm->stk[vm->sp]);
+     vm->sp -= 2;
+     return 2;
+ }
+@@ -863,12 +863,20 @@ typedef struct {
+ 
+ s32 func_001cf960(VmRecW *vm) {
+     VmMsg m;
++#ifndef KH1_PS2
++    /* port: a script without an object (Halloween Town's graveyard, its event not come yet) reads address 0 here, which the PS2 lets
++     * it: the New 3DS stops the game (2026-12-29, a console's crash dump).  The offset is then from nowhere */
++    if (!vm->obj) {
++        vm->sp -= 4;
++        return 2;
++    }
++#endif
+     m.type = 4;
+     m.val = (u32)vm->stk[vm->sp] * 2;
+     m.x = vm->x0;
+-    m.v[0] = vm->stk[vm->sp - 3] - vm->obj->pos[0];
+-    m.v[1] = vm->stk[vm->sp - 2] - vm->obj->pos[1];
+-    m.v[2] = vm->stk[vm->sp - 1] - vm->obj->pos[2];
++    m.v[0] = vm->stk[vm->sp - 3] - VMO(vm)->pos[0];
++    m.v[1] = vm->stk[vm->sp - 2] - VMO(vm)->pos[1];
++    m.v[2] = vm->stk[vm->sp - 1] - VMO(vm)->pos[2];
+     m.v[3] = 1.0f;
+     vm->b1 = 1;
+     func_001c4640(&m);
+@@ -890,7 +898,7 @@ s32 func_001cfa78(VmRec *vm) {
+ }
+ 
+ s32 func_001cfad0(VmRec *vm) {
+-    return func_00131b08(vm->obj) ? 2 : 4;
++    return func_00131b08(VMO(vm)) ? 2 : 4;
+ }
+ 
+ s32 func_001cfb00(VmRec *vm) {
+@@ -1421,9 +1429,9 @@ s32 func_001d1230(VmRec *vm) {
+     vm->f14[1] = vm->stk[sp - 1];
+     vm->f14[2] = vm->stk[sp];
+     vm->sp = sp - 4;
+-    vm->p[0] = vm->obj->pos[0];
+-    vm->p[1] = vm->obj->pos[1];
+-    vm->p[2] = vm->obj->pos[2];
++    vm->p[0] = VMO(vm)->pos[0];
++    vm->p[1] = VMO(vm)->pos[1];
++    vm->p[2] = VMO(vm)->pos[2];
+     return 2;
+ }
+ 
+@@ -1435,9 +1443,9 @@ s32 func_001d12b8(VmRec *vm) {
+     vm->f14[1] = vm->stk[sp - 1];
+     vm->f14[2] = vm->stk[sp];
+     vm->sp = sp - 4;
+-    vm->p[0] = vm->obj->pos[0];
+-    vm->p[1] = vm->obj->pos[1];
+-    vm->p[2] = vm->obj->pos[2];
++    vm->p[0] = VMO(vm)->pos[0];
++    vm->p[1] = VMO(vm)->pos[1];
++    vm->p[2] = VMO(vm)->pos[2];
+     return 2;
+ }
+ 
+@@ -1514,9 +1522,9 @@ s32 func_001d14f0(VmRec *vm) {
+         m.type = 4;
+         m.val = (u32)(b * 2);
+         m.x = vm->x0;
+-        m.v[0] = p->obj->pos[0] - vm->obj->pos[0];
+-        m.v[1] = p->obj->pos[1] - vm->obj->pos[1];
+-        m.v[2] = p->obj->pos[2] - vm->obj->pos[2];
++        m.v[0] = VMO(p)->pos[0] - VMO(vm)->pos[0];
++        m.v[1] = VMO(p)->pos[1] - VMO(vm)->pos[1];
++        m.v[2] = VMO(p)->pos[2] - VMO(vm)->pos[2];
+         m.v[3] = 1.0f;
+         vm->fl.x |= 2;
+         func_001c4640(&m);
+@@ -1531,7 +1539,11 @@ void func_001d1610(void) {
+ 
+ s32 func_001d1640(VmRec *vm) {
+     D_00389C90.f3070.x |= 0x200000000000ULL;
++#ifdef KH1_PS2
+     func_001560f8(vm->stk[vm->sp], func_001d1610);
++#else
++    if (!((s32 (*)(s32, void (*)(void)))func_001560f8)(vm->stk[vm->sp], func_001d1610)) func_001d1610(); /* port (2026-12-31): nothing to load: nobody else would end the wait (func_001d16a8) */
++#endif
+     vm->sp--;
+     return 2;
+ }
+@@ -1732,7 +1744,7 @@ s32 func_001d2958(VmRec *vm) {
+     e = vm->obj;
+     if (e) {
+         rot[0] = vm->stk[vm->sp - 2] * 3.1415928f / 180.0f;
+-        rot[1] = vm->stk[vm->sp - 1] * 3.1415928f / 180.0f + vm->obj->f3c;
++        rot[1] = vm->stk[vm->sp - 1] * 3.1415928f / 180.0f + VMO(vm)->f3c;
+         rot[2] = 0.0f;
+         func_001e9fe8(out, rot);
+         PlatVu0UnitMatrix(m);
+@@ -1741,7 +1753,7 @@ s32 func_001d2958(VmRec *vm) {
+         PlatVu0ApplyMatrix(&v, m, &v);
+         func_001315c0(vm->obj, 0, t, 0.0f);
+         PlatVu0AddVector(v.x, t, v.x);
+-        func_0014f9b0(vm->obj, &v, vm->stk[vm->sp] * 2.0f);
++        func_0014f9b0(VMO(vm), &v, vm->stk[vm->sp] * 2.0f);
+     }
+ end:
+     vm->sp -= 3;
+@@ -1812,29 +1824,29 @@ s32 func_001d2c68(VmRec *vm) {
+     a = vm->stk[vm->sp - 3];
+     t = D_002BBDFC;
+     r = PlatSqrtf(a * t / 0.48469386f);
+-    r = (r + PlatSqrtf((a + (vm->obj->pos[1] - (f32)vm->stk[vm->sp - 1])) * t / 0.48469386f)) * 0.5f;
+-    dx = (f32)vm->stk[vm->sp - 2] - vm->obj->pos[0];
+-    dz = (f32)vm->stk[vm->sp] - vm->obj->pos[2];
++    r = (r + PlatSqrtf((a + (VMO(vm)->pos[1] - (f32)vm->stk[vm->sp - 1])) * t / 0.48469386f)) * 0.5f;
++    dx = (f32)vm->stk[vm->sp - 2] - VMO(vm)->pos[0];
++    dz = (f32)vm->stk[vm->sp] - VMO(vm)->pos[2];
+     s = PlatSqrtf(dx * dx + dz * dz) / r;
+     m.type = 4;
+     m.id = 0;
+     m.x4 = vm->x0;
+-    m.x = -(vm->obj->pos[0] - (f32)vm->stk[vm->sp - 2]);
++    m.x = -(VMO(vm)->pos[0] - (f32)vm->stk[vm->sp - 2]);
+     m.y = 0.0f;
+-    m.z = -(vm->obj->pos[2] - (f32)vm->stk[vm->sp]);
++    m.z = -(VMO(vm)->pos[2] - (f32)vm->stk[vm->sp]);
+     m.ang = 1.0f;
+     vm->fl.b.b1 = 1;
+     func_001c4640((VmMsg *)&m);
+     m.type = 12;
+     m.id = 0;
+     m.x4 = vm->x0;
+-    m.x = -(vm->obj->pos[0] - (f32)vm->stk[vm->sp - 2]);
++    m.x = -(VMO(vm)->pos[0] - (f32)vm->stk[vm->sp - 2]);
+     m.y = a;
+-    m.z = -(vm->obj->pos[2] - (f32)vm->stk[vm->sp]);
++    m.z = -(VMO(vm)->pos[2] - (f32)vm->stk[vm->sp]);
+     m.ang = 1.0f;
+-    v[0] = -(vm->obj->pos[0] - (f32)vm->stk[vm->sp - 2]);
++    v[0] = -(VMO(vm)->pos[0] - (f32)vm->stk[vm->sp - 2]);
+     v[1] = 0.0f;
+-    v[2] = -(vm->obj->pos[2] - (f32)vm->stk[vm->sp]);
++    v[2] = -(VMO(vm)->pos[2] - (f32)vm->stk[vm->sp]);
+     v[3] = 1.0f;
+     PlatVu0Normalize(v, v);
+     m.x = v[0] = v[0] * s;
+@@ -2155,7 +2167,7 @@ s32 func_001d3b80(VmRec *vm) {
+ 
+ s32 func_001d3bb0(VmRec *vm) {
+     if (vm->obj) {
+-        vm->obj->f130->f18 = vm->stk[vm->sp];
++        VMO(vm)->f130->f18 = vm->stk[vm->sp];
+     }
+     vm->sp--;
+     return 2;
+@@ -2164,7 +2176,7 @@ s32 func_001d3bb0(VmRec *vm) {
+ s32 func_001d3be8(VmRec *vm) {
+     vm->sp++;
+     if (vm->obj) {
+-        vm->stk[vm->sp] = vm->obj->f130->f18;
++        vm->stk[vm->sp] = VMO(vm)->f130->f18;
+     }
+     return 2;
+ }
+@@ -2210,9 +2222,9 @@ s32 func_001d3ff0(VmRec *vm) {
+     vm->f14[1] = vm->stk[vm->sp - 1];
+     vm->f20 = vm->stk[vm->sp - 3] / 50.0f;
+     vm->f14[2] = vm->stk[vm->sp];
+-    vm->p[0] = vm->obj->pos[0];
+-    vm->p[1] = vm->obj->pos[1];
+-    vm->p[2] = vm->obj->pos[2];
++    vm->p[0] = VMO(vm)->pos[0];
++    vm->p[1] = VMO(vm)->pos[1];
++    vm->p[2] = VMO(vm)->pos[2];
+     func_001d3e30(vm);
+     vm->sp -= 4;
+     return 2;
+@@ -2535,7 +2547,7 @@ s32 func_001d5330(VmRec *vm) {
+ 
+ s32 func_001d5350(VmRec *vm) {
+     vm->sp++;
+-    if (vm->obj) vm->stk[vm->sp] = vm->obj->f164;
++    if (vm->obj) vm->stk[vm->sp] = VMO(vm)->f164;
+     return 2;
+ }
+ 
+@@ -2987,13 +2999,13 @@ s32 func_001d6760(void) {
+ }
+ 
+ s32 func_001d6780(VmRec *vm) {
+-    func_00135a10(vm->obj, vm->stk[vm->sp]);
++    func_00135a10(VMO(vm), vm->stk[vm->sp]);
+     vm->sp--;
+     return 2;
+ }
+ 
+ s32 func_001d67c8(VmRec *vm) {
+-    func_00135a38(vm->obj, vm->stk[vm->sp]);
++    func_00135a38(VMO(vm), vm->stk[vm->sp]);
+     vm->sp--;
+     return 2;
+ }
+@@ -3342,9 +3354,9 @@ s32 func_001d7320(VmRec *vm) {
+             (func_00123618(p->x4) >= 400 && func_00123618(p->x4) < 540)) {
+             if (!found) {
+                 found = 1;
+-                best = func_001e9e58(vm->obj->pos, p->pos);
++                best = func_001e9e58(VMO(vm)->pos, p->pos);
+             } else {
+-                d = func_001e9e58(vm->obj->pos, p->pos);
++                d = func_001e9e58(VMO(vm)->pos, p->pos);
+                 if (d < best) best = d;
+             }
+         }
+@@ -3911,9 +3923,9 @@ s32 func_001d9480(VmRec *vm) {
+     vm->f14[1] = vm->stk[vm->sp - 1];
+     vm->f14[2] = vm->stk[vm->sp];
+     vm->sp -= 4;
+-    vm->p[0] = vm->obj->pos[0];
+-    vm->p[1] = vm->obj->pos[1];
+-    vm->p[2] = vm->obj->pos[2];
++    vm->p[0] = VMO(vm)->pos[0];
++    vm->p[1] = VMO(vm)->pos[1];
++    vm->p[2] = VMO(vm)->pos[2];
+     vm->f28 = 0;
+     return 2;
+ }
+@@ -3925,19 +3937,19 @@ s32 func_001d9480(VmRec *vm) {
+ s32 func_001d95f0(VmRec *vm) {
+     vm->fl.x |= 0x1000;
+     vm->f44 = (f32)vm->stk[vm->sp - 3] * 2;
+-    if (vm->obj->f370.b.b44 == 1) {
+-        vm->f2c[0] = vm->obj->rot[0];
+-        vm->f2c[1] = vm->obj->rot[1];
+-        vm->f2c[2] = vm->obj->rot[2];
++    if (VMO(vm)->f370.b.b44 == 1) {
++        vm->f2c[0] = VMO(vm)->rot[0];
++        vm->f2c[1] = VMO(vm)->rot[1];
++        vm->f2c[2] = VMO(vm)->rot[2];
+     } else {
+         vm->f2c[0] = 0;
+-        vm->f2c[1] = vm->obj->f3c;
++        vm->f2c[1] = VMO(vm)->f3c;
+         vm->f2c[2] = 0;
+     }
+     vm->f38[0] = vm->f2c[0] + vm->stk[vm->sp - 2] * 3.1415928f / 180.0f;
+     vm->f38[1] = vm->f2c[1] + vm->stk[vm->sp - 1] * 3.1415928f / 180.0f;
+     vm->f38[2] = vm->f2c[2] + vm->stk[vm->sp] * 3.1415928f / 180.0f;
+-    vm->obj->f370.b.b44 = 1;
++    VMO(vm)->f370.b.b44 = 1;
+     vm->f48 = 0;
+     vm->sp -= 4;
+     return 2;
+@@ -3974,7 +3986,7 @@ s32 func_001d9830(void) {
+ 
+ s32 func_001d9850(VmRec *vm) {
+     vm->sp++;
+-    vm->stk[vm->sp] = vm->obj->f70;
++    vm->stk[vm->sp] = VMO(vm)->f70;
+     return 2;
+ }
+ 
+@@ -4233,7 +4245,7 @@ s32 func_001da2c8(VmRec *vm) {
+     m.v[1] = buf[1] * 0.0078125f;
+     m.v[2] = buf[2] * 0.0078125f;
+     m.x = vm->x0;
+-    m.v[3] = vm->obj->fac;
++    m.v[3] = VMO(vm)->fac;
+     func_001c4640(&m);
+     vm->sp -= 2;
+     return 2;
+@@ -4848,7 +4860,7 @@ s32 func_001dbec0(VmRec *vm) {
+ s32 func_001dbf20(VmRec *vm) {
+     vm->sp++;
+     if (vm->obj) {
+-        if (vm->obj->x0 & 0x4000) vm->stk[vm->sp] = 1;
++        if (VMO(vm)->x0 & 0x4000) vm->stk[vm->sp] = 1;
+         else vm->stk[vm->sp] = 0;
+     }
+     return 2;
+@@ -6039,6 +6051,9 @@ VmLibFn D_003D9FE0[0x2fb] ALIGNED(32) = {
+     func_001dc9a0, func_001dca00, func_001dca48,
+ };
+ 
++#ifndef KH1_PS2
++u32 kh1_vm_nobody[0x1000 / 4] __attribute__((aligned(16))); /* VMO */
++#endif
+ s32 func_001dcad0(VmRec *vm, s32 k) {
+     return D_003D9FE0[k](vm);
+ }
+diff --git a/src/vm/vm_lib.nofill.c b/src/vm/vm_lib.nofill.c
+index a3e328bd..f3512431 100644
+--- a/src/vm/vm_lib.nofill.c
++++ b/src/vm/vm_lib.nofill.c
+@@ -31,9 +31,9 @@ s32 func_001cd2d8(VmRec *vm) {
+     f32 len, a, f, g;
+     double d;
+     vm->fl.x |= 1;
+-    v[0] = (f32)vm->stk[vm->sp - 2] - vm->obj->pos[0];
+-    v[1] = (f32)vm->stk[vm->sp - 1] - vm->obj->pos[1];
+-    v[2] = (f32)vm->stk[vm->sp] - vm->obj->pos[2];
++    v[0] = (f32)vm->stk[vm->sp - 2] - VMO(vm)->pos[0];
++    v[1] = (f32)vm->stk[vm->sp - 1] - VMO(vm)->pos[1];
++    v[2] = (f32)vm->stk[vm->sp] - VMO(vm)->pos[2];
+     len = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+ 
+     v[2] /= len;
+@@ -41,7 +41,7 @@ s32 func_001cd2d8(VmRec *vm) {
+     v[1] /= len;
+ 
+     a = atan2(v[2], v[0]);
+-    d = a - (f32)atan2(vm->obj->rot[2], vm->obj->rot[0]);
++    d = a - (f32)atan2(VMO(vm)->rot[2], VMO(vm)->rot[0]);
+     if (d < 0.0) d = -d;
+     f = d;
+     if (3.1415928f < f) f = 3.1415928f - (f - 3.1415928f);
+@@ -274,7 +274,7 @@ s32 func_001d2090(VmRec *vm) {
+         vm->stk[vm->sp] = 0;
+         return 2;
+     }
+-    e = p->obj;
++    e = VMO(p);
+     from[0] = e->pos[0];
+     from[1] = e->pos[1];
+     from[2] = e->pos[2];
+@@ -284,7 +284,7 @@ s32 func_001d2090(VmRec *vm) {
+     to[3] = from[3] = 1.0f;
+     func_001e9d00(out, to, from, 0.0f);
+     vm->sp -= 3;
+-    a = inl_deg(p->obj->f3c);
++    a = inl_deg(VMO(p)->f3c);
+     vm->stk[vm->sp] = inl_deg(out[1]) - a;
+     if (vm->stk[vm->sp] < 0) vm->stk[vm->sp] += 360;
+     return 2;
+@@ -304,9 +304,9 @@ s32 func_001d2270(VmRec *vm) {
+         vm->stk[vm->sp] = 0;
+         return 2;
+     }
+-    e = p->obj;
++    e = VMO(p);
+     from[0] = e->pos[0];
+-    e2 = q->obj;
++    e2 = VMO(q);
+     from[1] = e->pos[1];
+     from[2] = e->pos[2];
+     from[3] = 1.0f;
+@@ -316,7 +316,7 @@ s32 func_001d2270(VmRec *vm) {
+     to[3] = 1.0f;
+     func_001e9d00(out, to, from, 0.0f);
+     vm->sp -= 1;
+-    a = inl_deg(p->obj->f3c);
++    a = inl_deg(VMO(p)->f3c);
+     vm->stk[vm->sp] = inl_deg(out[1]) - a;
+     if (vm->stk[vm->sp] < 0) vm->stk[vm->sp] += 360;
+     return 2;
+@@ -328,7 +328,7 @@ s32 func_001d2270(VmRec *vm) {
+ s32 func_001d3cb8(VmRec *vm) {
+     vm->sp++;
+     if (vm->obj) {
+-        vm->stk[vm->sp] = vm->obj->p50[0];
++        vm->stk[vm->sp] = VMO(vm)->p50[0];
+     } else {
+         vm->stk[vm->sp] = 0;
+     }
+@@ -338,7 +338,7 @@ s32 func_001d3cb8(VmRec *vm) {
+ s32 func_001d3d08(VmRec *vm) {
+     vm->sp++;
+     if (vm->obj) {
+-        vm->stk[vm->sp] = vm->obj->p50[1];
++        vm->stk[vm->sp] = VMO(vm)->p50[1];
+     } else {
+         vm->stk[vm->sp] = 0;
+     }
+@@ -348,7 +348,7 @@ s32 func_001d3d08(VmRec *vm) {
+ s32 func_001d3d58(VmRec *vm) {
+     vm->sp++;
+     if (vm->obj) {
+-        vm->stk[vm->sp] = vm->obj->p50[2];
++        vm->stk[vm->sp] = VMO(vm)->p50[2];
+     } else {
+         vm->stk[vm->sp] = 0;
+     }
+@@ -418,15 +418,15 @@ s32 func_001d4798(VmRec *vm) {
+     s32 type;
+     rf = func_001e98d0(vm->fl.b.b5, vm->stk[vm->sp]);
+     vm->fl.b.b0 = 1;
+-    d[0] = rf->obj->pos[0] - vm->obj->pos[0];
+-    d[1] = rf->obj->pos[1] - vm->obj->pos[1];
+-    d[2] = rf->obj->pos[2] - vm->obj->pos[2];
++    d[0] = rf->obj->pos[0] - VMO(vm)->pos[0];
++    d[1] = rf->obj->pos[1] - VMO(vm)->pos[1];
++    d[2] = rf->obj->pos[2] - VMO(vm)->pos[2];
+     len = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+     d[2] /= len;
+     d[0] /= len;
+     d[1] /= len;
+     a = atan2(d[2], d[0]);
+-    b = atan2(vm->obj->rot[2], vm->obj->rot[0]);
++    b = atan2(VMO(vm)->rot[2], VMO(vm)->rot[0]);
+     r = a - b;
+     type = 2;
+     if (r < 0.0) r = 0.0 - r;
+@@ -535,9 +535,9 @@ s32 func_001d5b58(VmRec *vm) {
+     f32 len, a, f, g;
+     double d;
+     vm->fl.x |= 1;
+-    v[0] = (f32)vm->stk[vm->sp - 2] - vm->obj->pos[0];
+-    v[1] = (f32)vm->stk[vm->sp - 1] - vm->obj->pos[1];
+-    v[2] = (f32)vm->stk[vm->sp] - vm->obj->pos[2];
++    v[0] = (f32)vm->stk[vm->sp - 2] - VMO(vm)->pos[0];
++    v[1] = (f32)vm->stk[vm->sp - 1] - VMO(vm)->pos[1];
++    v[2] = (f32)vm->stk[vm->sp] - VMO(vm)->pos[2];
+     len = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+ 
+     v[2] /= len;
+@@ -545,7 +545,7 @@ s32 func_001d5b58(VmRec *vm) {
+     v[1] /= len;
+ 
+     a = atan2(v[2], v[0]);
+-    d = a - (f32)atan2(vm->obj->rot[2], vm->obj->rot[0]);
++    d = a - (f32)atan2(VMO(vm)->rot[2], VMO(vm)->rot[0]);
+     if (d < 0.0) d = -d;
+     f = d;
+     if (3.1415928f < f) f = 3.1415928f - (f - 3.1415928f);
+@@ -668,9 +668,9 @@ s32 func_001d7b88(VmRec *vm) {
+     vm->f14[2] = tz;
+     vm->f14[0] = tx;
+     vm->f14[1] = ty;
+-    vm->p[0] = vm->obj->pos[0];
+-    vm->p[1] = y0 = vm->obj->pos[1];
+-    vm->p[2] = vm->obj->pos[2];
++    vm->p[0] = VMO(vm)->pos[0];
++    vm->p[1] = y0 = VMO(vm)->pos[1];
++    vm->p[2] = VMO(vm)->pos[2];
+     dh = h;
+     a = dh;
+     if (a < 0.0) a = -a;
+@@ -685,7 +685,7 @@ s32 func_001d7b88(VmRec *vm) {
+     v[1] = ty;
+     vm->fl.x |= 0x400;
+     v[2] = tz;
+-    d = func_001e9ec0(v, vm->obj->pos);
++    d = func_001e9ec0(v, VMO(vm)->pos);
+     vm->f20 = d / T;
+     vm->p[0] += (vm->f14[0] - vm->p[0]) / d * vm->f20;
+     vm->p[2] += (vm->f14[2] - vm->p[2]) / d * vm->f20;
+diff --git a/src/vm/vm_lib.nostrict_nofill.c b/src/vm/vm_lib.nostrict_nofill.c
+index 2bdccf5d..875eb5e6 100644
+--- a/src/vm/vm_lib.nostrict_nofill.c
++++ b/src/vm/vm_lib.nostrict_nofill.c
+@@ -12,7 +12,7 @@ double atan2(double, double);
+ /* Keep turning towards f68 by f6c degrees a step (message 4) until the
+  * entity's heading passes f68, then clear flag bit 1. */
+ void func_001ce4b8(VmRec *vm) {
+-    struct VmObj *e = vm->obj;
++    struct VmObj *e = VMO(vm);
+     VmMsg m;
+     f32 a = atan2(e->rot[0], e->rot[2]) * 180.0 / 3.1415927410125732421875;
+     if ((vm->f6c < 0.0f && a < vm->f68) || (0.0f < vm->f6c && vm->f68 < a)) {

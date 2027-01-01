@@ -30,7 +30,12 @@ static u32 nm_cur_id;
 void kh1_pipes_nm_mat(u32 idx, u32 id) {
     nm_cur = -1;
     if (!kh1_pipes_nmat || idx >= NM_TAB) return;
-    if (!nm_tab && !(nm_tab = (NmMat *)calloc(NM_TAB, sizeof *nm_tab))) return;
+    if (!nm_tab) { /* (refused: without the table each lookup scans, the same answers.  Asked for again now and then, not at every draw: on the
+                    * New 3DS the world map's gate asked 13,619 times in a row, a line of the log each) */
+        static u32 later;
+        if (later) { later--; return; }
+        if (!(nm_tab = (NmMat *)calloc(NM_TAB, sizeof *nm_tab))) { later = 4096; return; }
+    }
     nm_cur = (s32)idx;
     nm_cur_id = id;
 }

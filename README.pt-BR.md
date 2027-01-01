@@ -1,6 +1,6 @@
 # kh1-vita
 
-[English](README.md) · Português (Brasil)
+[English](README.vita.md) · Português (Brasil)
 
 Um port nativo para PS Vita de **Kingdom Hearts Final Mix** (PS2), feito a partir da decompilação
 equivalente [kh1-decomp](https://github.com/ShayVD/kh1-decomp). Em desenvolvimento.
@@ -107,7 +107,7 @@ pacote (`tools/vita/nodata_check.py`, docs/disc-support.md "Phase 2"). Notas de 
 Os vídeos do jogo (abertura, finais, demo da tela de título e trailer de FFX-2) tocam direto da sua ISO: não é
 preciso converter nem copiar nada. O port decodifica no Vita os arquivos do `KINGDOM.IMG`, no formato do player
 do PS2. `movies=1` no `config.txt` (o padrão) os toca; `movies=0` faz cada vídeo terminar na hora, como antes.
-Detalhes em inglês no [README](README.md#movies).
+Detalhes em inglês no [README](README.vita.md#movies).
 
 ## Logs, saves e shaders
 

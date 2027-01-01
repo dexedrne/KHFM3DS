@@ -47,7 +47,7 @@ static int chain_walk(const KH1PppBatch *b,u32 tadr,KH1PppWhere where,u32 *dst,u
         data=(id==0 || id==3 || id==4)?tag[1]:next;
         if(qw && !span(data,qw*16,where))return 0;
         if(qw && dst)memcpy(dst+used*4,(const void *)(unsigned long)data,qw*16);
-        else if(qw) {
+        if(qw && gif) {
             const u32 *q=(const u32 *)(unsigned long)data;
             u32 at=0;
             while(at<qw) {
@@ -84,10 +84,15 @@ static int chain_walk(const KH1PppBatch *b,u32 tadr,KH1PppWhere where,u32 *dst,u
 static int chain_direct(KH1PppBatch *b,u32 tadr,u32 sender,KH1PppWhere where) {
     u32 used=0,again=0;
     int gif=0;
-    if(!chain_walk(b,tadr,where,0,&used,&gif) || !gif || used+1>b->capacity)goto reject;
-    if(used+1>b->capacity-b->used)kh1_ppp_batch_flush(b); /* (the sink may move data and capacity: read after it) */
-    if(used+1>b->capacity-b->used)goto reject;
-    if(!chain_walk(b,tadr,where,b->data+(b->used+1)*4,&again,0) || again!=used)goto reject;
+    if(b->capacity-b->used>b->scratch_capacity) {
+        /* 2026-12-31: room for the longest chain there may be: checked and copied in one walk.  What it wrote is no part of the batch until it is counted below */
+        if(!chain_walk(b,tadr,where,b->data+(b->used+1)*4,&used,&gif) || !gif)goto reject;
+    } else {
+        if(!chain_walk(b,tadr,where,0,&used,&gif) || !gif || used+1>b->capacity)goto reject;
+        if(used+1>b->capacity-b->used)kh1_ppp_batch_flush(b); /* (the sink may move data and capacity: read after it) */
+        if(used+1>b->capacity-b->used)goto reject;
+        if(!chain_walk(b,tadr,where,b->data+(b->used+1)*4,&again,0) || again!=used)goto reject;
+    }
     b->data[b->used*4]=used;
     b->data[b->used*4+1]=sender;
     b->data[b->used*4+2]=tadr;

@@ -38,7 +38,7 @@ void func_00121fc4(f32 *d, const f32 *s) {
         return;
     }
     l = PlatVu0Sqrt(l2);
-    q = 1.0f / l;
+    q = PlatVu0Rcp(l);
     d[0] = x * q;
     d[1] = y * q;
     d[2] = z * q;

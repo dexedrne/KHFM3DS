@@ -31,6 +31,7 @@
  * bone's m and m2; wm_00f5dd78's four matrices), puts the inputs back, runs this form and compares the bytes.  The
  * counts of calls compared and that differ (must be 0) are printed at the end.  KH1_HOST_WMCHECK=2 is #307's mutant
  * (wmobj.c): one lane's last bit changed in wb_form2, so every block call must differ. */
+#include "platform/lazy.h"
 #include "common.h"
 #include "ovr.h"
 #include "forms.h"
@@ -306,7 +307,14 @@ static void wp_init(void) {
     }
 }
 #define WP_MAX 1024
+#ifdef KH1_N3DS /* (lazy.h) */
+static void *wp_in_lz;
+#define wp_in (*(WpWork (*)[WP_MAX])kh1_lazy(&wp_in_lz, sizeof(WpWork[WP_MAX])))
+static void *wp_c_lz;
+#define wp_c (*(WpWork (*)[WP_MAX])kh1_lazy(&wp_c_lz, sizeof(WpWork[WP_MAX])))
+#else
 static WpWork wp_in[WP_MAX], wp_c[WP_MAX];
+#endif
 /* the first matrix that differs, or -1 */
 static int wp_diff(const WpWork *a, const WpWork *b, s32 n, const char **what) {
     s32 i;

@@ -1,6 +1,6 @@
 # Migração para kh1-vita — 2026-11-05
 
-> Este documento descreve o build PT-BR (`make vita LANG=ptbr`). O build padrão em inglês está no [README](../README.md).
+> Este documento descreve o build PT-BR (`make vita LANG=ptbr`). O build padrão em inglês está no [README](../README.vita.md).
 
 A pasta KH-Vita passou a usar o clone de `https://github.com/ShayVD/kh1-vita.git`, commit `61d8778f0a3071dd61910f32262ac27f857f2ba0`, com seu histórico e remoto. O submódulo `decomp/` foi clonado e colocado no commit exigido pelo port: `b86dfbeb756b7c52a6d574ea918d662ff5e25421`.
 

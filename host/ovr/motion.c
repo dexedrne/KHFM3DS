@@ -16,6 +16,7 @@
  * object, its bones' x150 / x154 / x158 rows, D_00351E10, D_00573F10, D_00574F10 / F20, the joints, the flags), puts
  * the inputs back, runs this form, compares the bytes and puts the game's results back; the first differences and the
  * counts go to stderr (the differences must be 0). */
+#include "platform/lazy.h"
 #include "common.h"
 #include "ovr.h"
 #include "forms.h"
@@ -277,6 +278,51 @@ static int mo_joint_fused(MoJnt *jp, MoMtx d, MoMtx par) {
 }
 #endif
 
+#if !defined(OVR_NEON) && defined(KH1_N3DS)
+/* 2026-12-30: the joint in one piece without NEON: a size, the turns about x, y and z whose angle is not 0, the place, and the product with the parent's
+ * matrix, the terms with a 0 left out (host/ovr/ik.c ik_plain_v's reasons; KH1_HOST_MOTIONCHECK=1 compares).  0: the game's calls */
+#define MO_Z(v) (*(const u32 *)(const void *)&(v) << 1)
+#define MO_FIN(v) ((*(const u32 *)(const void *)&(v) & 0x7F800000u) != 0x7F800000u)
+static __attribute__((noinline)) int mo_joint_v(const MoJnt *__restrict__ jp, f32 (*__restrict__ d)[4], f32 (*__restrict__ par)[4]) {
+    const f32 *sc = jp->t, *rot = jp->r, *tr = jp->s, z = 0.0f; /* func_001626f0(scale, rot, trans): the game's argument order */
+    f32 m00 = sc[0], m01 = z, m02 = z, m10 = z, m11 = sc[1], m12 = z, m20 = z, m21 = z, m22 = sc[2], c, s, u, p0, p1, p2;
+    if (!MO_FIN(rot[0]) || !MO_FIN(rot[1]) || !MO_FIN(rot[2]) || MO_Z(par[0][3]) | MO_Z(par[1][3]) | MO_Z(par[2][3])) return 0;
+    if (MO_Z(rot[0])) {
+        ovr_cossin(rot[0], &c, &s);
+        m12 = z + m11 * s; m11 = z + m11 * c;
+        m21 = z - m22 * s; m22 = z + m22 * c;
+    }
+    if (MO_Z(rot[1])) {
+        ovr_cossin(rot[1], &c, &s);
+        m02 = z - m00 * s; m00 = z + m00 * c;
+        m10 = z + m12 * s; m12 = z + m12 * c;
+        m20 = z + m22 * s; m22 = z + m22 * c;
+    }
+    if (MO_Z(rot[2])) {
+        ovr_cossin(rot[2], &c, &s);
+        m01 = z + m00 * s; m00 = z + m00 * c;
+        u = z + m10 * c - m11 * s; m11 = z + m10 * s + m11 * c; m10 = u;
+        u = z + m20 * c - m21 * s; m21 = z + m20 * s + m21 * c; m20 = u;
+    }
+    {
+        const f32 tx = tr[0], ty = tr[1], tz = tr[2];
+#define MO_COL(j) \
+    p0 = par[0][j]; p1 = par[1][j]; p2 = par[2][j]; \
+    d[0][j] = z + p0 * m00 + p1 * m01 + p2 * m02; \
+    d[1][j] = z + p0 * m10 + p1 * m11 + p2 * m12; \
+    d[2][j] = z + p0 * m20 + p1 * m21 + p2 * m22; \
+    d[3][j] = z + p0 * tx + p1 * ty + p2 * tz + par[3][j]
+        MO_COL(0);
+        MO_COL(1);
+        MO_COL(2);
+#undef MO_COL
+        d[0][3] = d[1][3] = d[2][3] = z;
+        d[3][3] = z + par[3][3];
+    }
+    return 1;
+}
+#endif
+
 /* the game's func_001655e0 (motion.nostrict.c) with the curves and joints above; b is not 0 */
 static void mo_form(f32 (*pos)[4], MoMdl *o, f32 f, MoBits *b) {
     MoMtx m __attribute__((aligned(16)));
@@ -372,6 +418,12 @@ static void mo_form(f32 (*pos)[4], MoMdl *o, f32 f, MoBits *b) {
             continue;
         }
 #endif
+#if !defined(OVR_NEON) && defined(KH1_N3DS)
+        if (OVR_ON(OVR_MOFUSE) && OVR_ON(OVR_MTXMUL) && mo_joint_v(jp, D_00573F10[j], D_00573F10[jp->parent])) {
+            kh1_ovr_mo_fused++;
+            continue;
+        }
+#endif
         func_001626f0(jp->t, jp->r, jp->s, m);
         func_00162c5c(D_00573F10[j], D_00573F10[jp->parent], m);
     }
@@ -441,7 +493,16 @@ typedef struct {
     MoJnt jn[MO_JOINTS];
     u32 fl[MO_ROWS];
 } MoSnap;
+#ifdef KH1_N3DS /* (lazy.h) */
+static void *mo_in_lz;
+#define mo_in (*(MoSnap *)kh1_lazy(&mo_in_lz, sizeof(MoSnap)))
+static void *mo_c_lz;
+#define mo_c (*(MoSnap *)kh1_lazy(&mo_c_lz, sizeof(MoSnap)))
+static void *mo_out_lz;
+#define mo_out (*(MoSnap *)kh1_lazy(&mo_out_lz, sizeof(MoSnap)))
+#else
 static MoSnap mo_in, mo_c, mo_out;
+#endif
 static int mo_take(MoSnap *s, MoMdl *o, MoBits *b) {
     u32 n = (u32)(*o->p0)->n + 2, nj = b->n2C > 0 ? (u32)b->n2C : 0;
     if (n > MO_ROWS || nj > MO_JOINTS) return 0;

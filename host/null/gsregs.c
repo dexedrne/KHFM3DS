@@ -567,7 +567,18 @@ void kh1_gs_write(u32 reg, u32 lo, u32 hi) {
     case 0x05: gs_kick(1, gs_xs(lo), hi, gs.fog.hi >> 24); return;
     case 0x0C: gs_kick(0, gs_xs(lo), hi & 0xFFFFFF, hi >> 24); return;
     case 0x0D: gs_kick(0, gs_xs(lo), hi, gs.fog.hi >> 24); return;
-    case 0x06: case 0x07: set(&gs.ctx[reg - 6].tex0, lo, hi); g_tex0(lo, hi); return;
+    case 0x06: case 0x07:
+#ifdef KH1_N3DS
+        { /* 2026-12-31: not a TEX0 at all: a size no texture has, or a format there is none of, or a palette's (host/null/dmawalk.c tells where it came from) */
+            const u32 psm = lo >> 20 & 63, cpsm = hi >> 19 & 15;
+            const int pal = psm == 0x13 || psm == 0x14 || psm == 0x1B || psm == 0x24 || psm == 0x2C;
+            if ((lo >> 14 & 63) > 32 || (lo >> 26 & 15) > 10 || (lo >> 30 | (hi & 3) << 2) > 10 || (pal ? cpsm > 2 && cpsm != 10 : psm > 2 && psm != 10 && (psm & ~10u) != 0x30 && psm != 0x31)) {
+                extern void kh1_dma_odd_tex0(u32, u32, u32) __attribute__((weak));
+                if (kh1_dma_odd_tex0) kh1_dma_odd_tex0(reg, lo, hi);
+            }
+        }
+#endif
+        set(&gs.ctx[reg - 6].tex0, lo, hi); g_tex0(lo, hi); return;
     case 0x08: case 0x09: /* session 94: the lens grid's REGION over a copy of the view's width */
         if (gs_sw && gs_swhat & KH1_FS_CLAMP) lo = kh1_canvas_stretch_clamp(lo, gs_sw);
         set(&gs.ctx[reg - 8].clamp, lo, hi);
@@ -738,7 +749,13 @@ struct CkState { /* (issue 223: the GS model's whole state, for the check modes)
     u16 draw_sl[DRAWS];
     KH1GsDraw draws[DRAWS];
 };
+#ifdef KH1_N3DS /* (lazy.h) */
+#include "platform/lazy.h"
+static void *ck_st_lz;
+#define ck_st (*(struct CkState (*)[3])kh1_lazy(&ck_st_lz, sizeof(struct CkState[3])))
+#else
 static struct CkState ck_st[3];
+#endif
 static void ck_save(struct CkState *t);
 static void ck_load(const struct CkState *t);
 static int ck_same(const struct CkState *a, const struct CkState *b);
@@ -1005,6 +1022,25 @@ void kh1_gs_packed_stq_xyzf(const u32 *q, u32 n) {
         }
         gs_kick(draw, xy, q[10] >> 4 & 0xFFFFFF, q[11] >> 4 & 0xFF);
         q += 12;
+    }
+}
+
+/* 2026-12-31: PACKED [RGBAQ, XYZF2] pairs (no ST: the registers' own, and the Q the last ST or tag left): the same vertices as [ST, RGBAQ, XYZF2] with the ST
+ * that is there already written again, which changes nothing, so a strip of them goes in one pass too (gs_strip) */
+void kh1_gs_packed_rgba_xyzf(const u32 *q, u32 n) {
+    static u32 t[32 * 12];
+    const u32 s = gs.st.lo, tt = gs.st.hi, sq = gs_q;
+    while (n) {
+        u32 m = n < 32 ? n : 32, i, *o = t;
+        for (i = 0; i < m; i++, q += 8, o += 12) {
+            o[0] = s;
+            o[1] = tt;
+            o[2] = sq;
+            o[3] = 0;
+            memcpy(o + 4, q, 32);
+        }
+        kh1_gs_packed_stq_xyzf(t, m);
+        n -= m;
     }
 }
 
@@ -1446,6 +1482,114 @@ u32 kh1_gs_np_draw(const u32 *p, u32 n) {
     kh1_np_drawn_prims += cnt;
     return cnt;
 }
+
+#ifdef KH1_N3DS
+/* 2026-12-30 (pipes.c "the effects' sprite records in a row that write one state"; dmawalk.c w_ppp): t is a record of native
+ * sprites that just went the whole way, d the records after it (n qwords).  Those that repeat it but for their vertices are
+ * taken in one go: here what makes them leave the model as t left it, whether that holds (once for them all), and the
+ * last one's vertices, counts and extent.  What the registers written after the sprites change (TEST_1) must be written
+ * before the next record's sprites again, so every sprite is drawn in t's state and every record ends as t ended (kh1_gs_gen
+ * then need not move).  The qwords taken, *last the last record, *recs how many; 0: the next one goes the whole way */
+int kh1_gsmem_tex0_again(u32 lo, u32 hi);
+void kh1_gsmem_np_ran(u32 all, u32 in_last, int clut);
+u32 kh1_pipes_np_run(const u32 *t, const u32 *d, u32 n, int clut, const u32 **last, u32 *cnt, u32 *recs);
+u32 kh1_gs_np_no[8];
+extern int kh1_pipes_np_dry;
+int kh1_pipes_np_ck(int step, u32 cnt, int moved);
+int kh1_gsmem_np_ck(int step);
+static u32 np_ck_bad;
+/* t's writes are ones that are only kept, its sprites of one TEX0 and ALPHA */
+static int np_plain(const u32 *t) {
+    const u32 npre = t[11] & 0xFF, npost = t[11] >> 8 & 0xFF, *e = t + 12, *s = e + npre * 4, *z = s + t[10] * 20;
+    u32 i, j;
+    for (i = 0; i < npre; i++)
+        if (e[i * 4 + 3] != KH1_NPS_NONE && (e[i * 4 + 3] != KH1_NPS_REG || !spr_ad_ok(e[i * 4 + 2] & 0xFF))) return 0;
+    for (i = 0; i < npost; i++) {
+        if (z[i * 4 + 3] == KH1_NPS_NONE || (z[i * 4 + 3] == KH1_NPS_TAG && !z[i * 4])) continue;
+        if (z[i * 4 + 3] != KH1_NPS_REG || !spr_ad_ok(z[i * 4 + 2] & 0xFF)) return 0;
+        for (j = 0; j < npre && (e[j * 4 + 3] != KH1_NPS_REG || (e[j * 4 + 2] & 0xFF) != (z[i * 4 + 2] & 0xFF)); j++) {}
+        if (j == npre) return 0;
+    }
+    for (i = 1; i < t[10]; i++)
+        for (j = 0; j < 4; j++)
+            if (s[i * 20 + j] != s[j]) return 0;
+    return spr_ad_ok(t[11] >> 16 & 0xFF);
+}
+/* the last record's leavings: its last sprite's vertices (spr_vert's) and registers, the draw record's counts */
+static void np_ran(const u32 *r, u32 all, u32 recs) {
+    const u32 npre = r[11] & 0xFF, npost = r[11] >> 8 & 0xFF, cnt = r[10], *e = r + 12 + npre * 4, *a = e + cnt * 20 - 16;
+    KH1GsDraw *k = &draws[0];
+    const KH1GsContext *c = &k->ctx;
+    u32 i;
+    k->kicks = k->draws = 0;
+    k->x0 = k->y0 = 0x7FFFFFFF;
+    k->x1 = k->y1 = -0x7FFFFFFF;
+    gs.rgbaq.lo = a[3];
+    gs.rgbaq.hi = a[2];
+    for (i = 0; i < cnt; i++) {
+        spr_vert(k, c, &vq[0], e + i * 20 + 8);
+        spr_vert(k, c, &vq[1], e + i * 20 + 16);
+    }
+    k->draws = cnt;
+    vq[0].s = a[0], vq[0].t = a[1];
+    vq[1].s = gs.st.lo = a[8], vq[1].t = gs.st.hi = a[9];
+    gs_q = a[10];
+    for (i = 0; i < npost; i++) if (a[16 + i * 4 + 3] == KH1_NPS_TAG) gs_q = 0x3F800000;
+    kh1_gs_spr_loops += all;
+    kh1_gs_sprfast_n += 2 * all;
+    kh1_np_drawn += recs;
+    kh1_np_drawn_prims += all;
+}
+u32 kh1_gs_np_run(const u32 *t, const u32 *d, u32 n, const u32 **last, u32 *recs) {
+    const u32 prim = t[9] >> 16 & 0x7FF, *s = t + 12 + (t[11] & 0xFF) * 4;
+    const KH1GsContext *c = &draws[0].ctx;
+    u32 q, cnt;
+    int clut;
+    /* (a SPRITE of context 1 with TME and no FST: refused by both sprite models on its PRIM, gs_sprite) */
+    if ((t[9] & 0xFFFF) != (KH1_NP_SPRITES | 1u << 15) || (prim & 0x317) != 0x16 || ndraws != 1 || draws[0].prim != prim || gs.prim.lo != prim ||
+        !(gs.prmodecont.lo & 1) || ck || kh1_gs_sprfast != 1 || kh1_gs_regprov || (gs_sw && gs_swhat & (KH1_FS_X | KH1_FS_XS))) { kh1_gs_np_no[0]++; return 0; }
+    if (!np_plain(t)) { kh1_gs_np_no[1]++; return 0; }
+    if (!(clut = kh1_gsmem_tex0_again(s[0], s[1]))) { kh1_gs_np_no[2]++; return 0; }
+    if (!kh1_gsmem_draw_memo(c->frame.lo, c->frame.hi, c->zbuf.lo, c->zbuf.hi, c->scissor.lo, c->scissor.hi, c->test.lo)) { kh1_gs_np_no[3]++; return 0; }
+    if (!(q = kh1_pipes_np_run(t, d, n, clut == 2, last, &cnt, recs))) return 0;
+    if (kh1_pipes_np_dry) { /* (the check: what they would leave is kept, and all is put back) */
+        kh1_pipes_np_ck(0, 0, 0);
+        ck_save(&ck_st[0]);
+        kh1_gsmem_np_ck(0);
+    }
+    np_ran(*last, cnt, *recs);
+    kh1_gsmem_np_ran(cnt, (*last)[10], clut == 2);
+    if (kh1_pipes_np_dry) {
+        ck_save(&ck_st[1]);
+        ck_load(&ck_st[0]);
+        np_ck_bad += kh1_gsmem_np_ck(1);
+    }
+    return q;
+}
+/* KH1_N3DS_NPRUN=2: step 0 as kh1_gs_np_run would take the one record d after t (1: it would); then d goes the whole way, and
+ * step 1 compares: the GS model's state (its generation may have moved, for registers that moved and came back), the
+ * counts, the recorder's, and the vertices */
+u32 kh1_gs_np_ck_n;
+int kh1_gs_np_check(int step, const u32 *t, const u32 *d) {
+    const u32 *l;
+    u32 recs, r;
+    if (!step) {
+        kh1_pipes_np_dry = 1;
+        r = kh1_gs_np_run(t, d, d[0] + 1, &l, &recs);
+        kh1_pipes_np_dry = 0;
+        return r != 0;
+    }
+    ck_save(&ck_st[2]);
+    r = ck_st[2].gen != ck_st[1].gen;
+    if (r && (d[11] >> 8 & 0xFF)) ck_st[2].gen = ck_st[1].gen;
+    r = !ck_same(&ck_st[1], &ck_st[2]) | (kh1_gsmem_np_ck(2) ? 2 : 0) | (kh1_pipes_np_ck(1, d[10], (int)r) ? 4 : 0);
+    kh1_gs_np_ck_n++;
+    np_ck_bad += r != 0;
+    if (r && np_ck_bad < 40) printf("kh1-np: check: record %p after %p, %u sprites: differs in %u (1 the GS model, 2 GS memory, 4 the recorder)\n", (const void *)d, (const void *)t, d[10], r);
+    if (kh1_gs_np_ck_n % 4096 == 0) printf("kh1-np: check: %u records compared, %u differ\n", kh1_gs_np_ck_n, np_ck_bad);
+    return r != 0;
+}
+#endif
 
 #include "gsnmap.h"
 #include "gsregs_nmap.h" /* 2026-12-08 (natra-nmap2): a map material's draw record and TEX0_2 / CLAMP_2 */

@@ -125,6 +125,9 @@ int kh1_batch_steady_key(const KH1Batcher *b, const KH1DrawState *d, const KH1Re
 void kh1_batch_steady_add(KH1Batcher *b, u32 prims, u32 verts);
 /* a transfer or CLUT load: the next primitive opens a new batch (and the column group ends) */
 void kh1_batch_break(KH1Batcher *b);
+/* 2026-12-31 (cmdbuf.c native()): right after kh1_batch_break, a primitive that nothing joins either: what kh1_batch_prim_key and the kh1_batch_break after it leave,
+ * without the key's copies and comparisons and the column group's events (the caller makes OPEN and PRIM itself) */
+void kh1_batch_alone(KH1Batcher *b, const KH1DrawState *d, u32 nv);
 /* the frame ends: its counts into the totals and maxima; the next frame starts with no batch open */
 void kh1_batch_frame(KH1Batcher *b);
 #endif

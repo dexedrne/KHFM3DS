@@ -25,6 +25,8 @@ static f32 bits_f32(u32 v) {
 
 void kh1_vertex_of(const KH1VertCtx *c, const KH1PaVert *in, u32 n, KH1GpuVert *out) {
     const KH1RenderPass *p = c->pass;
+    const u32 ztop = kh1_depth_clamp(0xFFFFFFFFu, c->zpsm); /* (kh1_depth_f32's two halves, once for all of them) */
+    const f32 zunit = kh1_depth_f32(1, c->zpsm);
     u32 i;
     for (i = 0; i < n; i++) {
         const KH1PaVert *v = &in[i];
@@ -32,7 +34,7 @@ void kh1_vertex_of(const KH1VertCtx *c, const KH1PaVert *in, u32 n, KH1GpuVert *
         /* half a GS pixel on: the GS's corner sample at the GPU's pixel centre */
         o->x = (((s32)(v->xy & 0xFFFF) - p->ofx + 8) / 16.0f + p->ox) * p->scale;
         o->y = (((s32)(v->xy >> 16) - p->ofy + 8) / 16.0f + p->oy) * p->scale;
-        o->z = kh1_depth_f32(v->z, c->zpsm);
+        o->z = (f32)(v->z > ztop ? ztop : v->z) * zunit;
         if (c->fst) {
             o->s = (f32)(v->uv & 0x3FFF) * c->su;
             o->t = (f32)(v->uv >> 16 & 0x3FFF) * c->sv;
@@ -124,6 +126,9 @@ u32 kh1_vertex_variants(const KH1PipeSet *s, u32 *mask) {
 }
 
 u32 kh1_vertex_stride(u32 index) {
+#ifdef KH1_N3DS
+    if ((index >= KH1_VERT_SKIN && index < KH1_VERT_LIT) || (index >= KH1_VERT_SKIN5 && index < KH1_VERT_PPP)) return KH1_VTX_SKP_STRIDE;
+#endif
     return index == KH1_VERT_PPP    ? KH1_VTX_PPP_STRIDE /* (2026-11-17) */
            : index >= KH1_VERT_SKIN5  ? KH1_VTX_SKIN5_STRIDE /* (2026-11-12) */
            : index >= KH1_VERT_MAP  ? KH1_VTX_STRIDE /* (0.0.45: KH1GpuVert) */

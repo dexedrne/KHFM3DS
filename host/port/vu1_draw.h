@@ -101,7 +101,7 @@ static void nd_give(u32 (*ob)[4], u32 nqw) {
 
 /* natchain (vu1.c nc_*): the programs whose parse reads held unpacks, and the views they read them by */
 static int nc_reader(int num) {
-    return num == 18 || num == 11 || num == 10 || num == 0 || num == 4 || num == 13 || (num == 15 && kh1_vu1_draw_p15) ||
+    return num == 18 || num == 11 || num == 10 || num == 0 || num == 4 || num == 13 || num == 17 || (num == 15 && kh1_vu1_draw_p15) ||
            ((num == 2 || num == 3) && kh1_vu1_draw_p23) || (num == 12 && kh1_vu1_draw_p12) ||
            (kh1_vu1_gumskip && gs_gum(num)); /* (#196: nd_gum, its batch's held unpacks: ndg_skip) */
 }
@@ -735,6 +735,21 @@ static __inline__ void nd0_mat(f32 (*m)[4]) { nd0_mat_of(m, (const u32(*)[4])(vf
 /* 2026-11-01: nd_0_build reads the batch from VU memory (e 0) or from the four held unpacks (nc_a): the tag, the
  * positions (V4-32), the colours (V4-8) and ST (V2-16 or V4-16), each element as the unpack would have written it;
  * *tw the tag's w (the clipped fans' template) */
+/* 2026-12-29 (the 3DS port, with natp23chip): a kept P0 / P2 / P3 batch under a colour scale of 0 .. 1 a channel is kept as if the
+ * scale were 1 and drawn in the map form, whose shader applies the chain's (natdraw.h KH1_NAT_MAP_SC): Atlantica's changes every
+ * picture, so none of its map was ever found again.  Unsigned colours only (fmt bit 0): the shader has bytes.  nd_unit: the
+ * builders read the scale as 1 */
+extern int kh1_vu1_nd23_chip;
+static const u32 nd_one[4] = { 0x3F800000u, 0x3F800000u, 0x3F800000u, 0x3F800000u };
+static int nd_unit;
+static __inline__ int nd_tint(const u32 *v) { /* 1 when the shader is to apply it */
+    return kh1_vu1_nd23_chip && v[0] <= 0x3F800000u && v[1] <= 0x3F800000u && v[2] <= 0x3F800000u && v[3] <= 0x3F800000u &&
+           ((v[0] ^ 0x3F800000u) | (v[1] ^ 0x3F800000u) | (v[2] ^ 0x3F800000u) | (v[3] ^ 0x3F800000u));
+}
+static void nd_tint_rows(u32 (*r)[4], const u32 *v) { /* r: u_m[KH1_NAT_MAP_SC], and the switch after it */
+    memcpy(r[0], v, 16);
+    r[1][0] = 0x3F800000u;
+}
 static __inline__ __attribute__((always_inline)) u32 nd_0_build(int p4, u32 (*ob)[4], const NcUp *const *e, u32 *tw) {
     const u32 *h = e ? e[0]->w : mem[top & (DATA_QW - 1)];
     u32 nv = h[0] & 0x7FFF, rq = 2, j, k, i2 = top + 1;
@@ -745,7 +760,7 @@ static __inline__ __attribute__((always_inline)) u32 nd_0_build(int p4, u32 (*ob
 #endif
     if (!nv || 3 + nv * 2 + 4 > ND_QW || nv * 7u + 8 > DATA_QW) return 0;
     if (e && (nv > e[1]->num || nv > e[2]->num || nv > e[3]->num)) return 0;
-    for (k = 0; k < 4; k++) sc[k] = fin(vf[31][k]);
+    for (k = 0; k < 4; k++) sc[k] = nd_unit ? 1.0f : fin(vf[31][k]);
 #if defined(__ARM_NEON) && !defined(KH1_VU1_SCALAR)
     scv = vld1q_f32(sc);
 #endif
@@ -876,6 +891,13 @@ static int nd0_drop(int p4, u32 tw) {
     return 1;
 }
 static u32 nd0_clip(u32 (*ob)[4], u32 n, const f32 (*cm)[4]); /* (below, with nd_23's clipper) */
+#ifdef KH1_N3DS
+int nd_once = 1; /* env KH1_HOST_ONCE: a map cell's pieces kept the first time they are seen, not the second */
+#else
+int nd_once;
+#endif
+u32 nd_once_n[2];
+extern int kh1_natvb_once;
 static int nd_0(u32 pc, int p4) {
     const NcUp *e[4];
     u32 (*ob)[4], n = 0, tw = 0;
@@ -893,11 +915,25 @@ static int nd_0(u32 pc, int p4) {
         const u32 *h = e[0]->w, *w[4];
         u32 nv = h[0] & 0x7FFF, fmt = (e[2]->imm >> 14 & 1) | (e[3]->imm >> 14 & 1) << 1 |
                                       ((e[3]->cmd & 0x7F) == 0x6D) << 2, f = (u32)(s32)fin(i_reg) & 0xFF;
+        int tint = nd_tint(vf[31]) && (fmt & 1);
+        const u32 *key = tint ? nd_one : vf[31];
         KH1NatVb *ce;
         u32 k;
         for (k = 0; k < 4; k++) w[k] = e[k]->w;
+        if (kh1_vu1_grid_rec && nd_once && !p4 && !near && nv && nv <= e[1]->num && nv <= e[2]->num && nv <= e[3]->num &&
+            !kh1_natvb0_find(w, nv, 0, key, f, fmt)) { /* the map's own, never seen: kept at once and drawn from there */
+            u32 t2;
+            nd_unit = tint;
+            if (nd_0_build(0, nd_chk, e, &t2)) {
+                kh1_natvb_once = 1;
+                kh1_natvb0_learn(w, nv, 0, key, f, fmt, nd_chk[0]);
+                kh1_natvb_once = 0;
+                nd_once_n[0]++;
+            }
+            nd_unit = 0;
+        }
         if (nv && nv <= e[1]->num && nv <= e[2]->num && nv <= e[3]->num &&
-            (ce = kh1_natvb0_find(w, nv, p4 ? 4 : 0, vf[31], f, fmt)) != 0 && kh1_natvb0_same(ce)) {
+            (ce = kh1_natvb0_find(w, nv, p4 ? 4 : 0, key, f, fmt)) != 0 && kh1_natvb0_same(ce)) {
             f32 m[4][4];
             if (near) { /* (2026-11-10: the near plane this frame) */
                 int sd = nd0_box_side(kh1_natvb3_box_of(ce), (const f32(*)[4])cm);
@@ -912,7 +948,12 @@ static int nd_0(u32 pc, int p4) {
                     if (nd_0_build(p4, nd_chk, e, &t2) && !kh1_natvb0_check(ce, nd_chk[0]) && !kh1_natvb0_bad++)
                         printf("kh1-vu1: natvbmap: a cached P%u batch differs from its parse\n", p4 ? 4 : 0);
                 }
-                n = kh1_natvb0_payload(ce, ob, (const u32 *)m);
+                if (tint) {
+                    u32 fog[4] = { fo((f32)f), 0, 0, 0 };
+                    n = kh1_natvb3_payload(ce, ob, (const u32 *)m, fog, 0);
+                    nd_tint_rows(ob + 4 + KH1_NAT_MAP_SC, vf[31]);
+                } else
+                    n = kh1_natvb0_payload(ce, ob, (const u32 *)m);
                 tw = h[3];
                 if (kh1_vu1_grid_rec && !p4) { /* 0.0.30 (natgrid.c): what this hit read, for the cell being recorded */
                     for (k = 0; k < 4; k++) kh1_vu1_grid_w[k] = w[k];
@@ -935,7 +976,12 @@ static int nd_0(u32 pc, int p4) {
             clip = !sd;
         }
         if ((n = nd_0_build(p4, ob, e, &tw)) != 0) {
-            if (!clip) kh1_natvb0_learn(w, nv, p4 ? 4 : 0, vf[31], f, fmt, ob[0]); /* (a clipped batch is not kept) */
+            if (!clip && tint) {
+                u32 t2;
+                nd_unit = 1;
+                if (nd_0_build(p4, nd_chk, e, &t2)) kh1_natvb0_learn(w, nv, p4 ? 4 : 0, key, f, fmt, nd_chk[0]);
+                nd_unit = 0;
+            } else if (!clip) kh1_natvb0_learn(w, nv, p4 ? 4 : 0, key, f, fmt, ob[0]); /* (a clipped batch is not kept) */
             nc_drop();
         }
     } else if (nc_n && nc_a(e)) {
@@ -1097,10 +1143,20 @@ static __inline__ int z23_top(const f32 *sz, const f32 *cl, f32 ws) {
     return (zs * (1.0f / ws)) * 16.0f <= -1.0f;
 }
 #define Z23_MAX 160
+int nd_shine = 1; /* host KH1_HOST_SHINE; 0: the shine is the PS2 program's, as before */
 static struct { f32 cl[4]; u32 p[4], c[4], t[4]; } z23[Z23_MAX];
 typedef struct { f32 cl[4], x[3], col[4], st[2]; } Z23V;
 /* a value as the VU writes it (fo's clamp and flush), read back */
 static __inline__ f32 z23_vr(f32 v) { return fin(fo(v)); }
+/* P3's flag 0x11, the shine (one room on the disc has it: Dr. Finkelstein's lab): the ST qword's xyz is the corner's normal (4.12), the
+ * texture's place where the map's normal matrix (qw 36-39) points it: S = (x + 1) / 2, T = (z + 1) / 2 (the program's 036-05e) */
+static void z23_shine(const u32 *t, f32 *st) {
+    f32 n[3];
+    u32 k;
+    for (k = 0; k < 3; k++) n[k] = (f32)(s32)t[k] * (1.0f / 4096.0f);
+    for (k = 0; k < 2; k++)
+        st[k] = ((((fin(mem[36][k * 2]) * n[0] + fin(mem[37][k * 2]) * n[1]) + fin(mem[38][k * 2]) * n[2]) + fin(mem[39][k * 2])) + 1.0f) * 0.5f;
+}
 /* vu: as the program's clipper reads the vertex (natp23eye): the clip-space point as the VU holds it, the colour the
  * integers FTOI0 made of it (itof0 of the output's RGBAQ), the scrolled ST rounded */
 static void z23_vert(Z23V *o, u32 j, const f32 *sc, int p3, int vu) {
@@ -1124,7 +1180,8 @@ static void z23_vert(Z23V *o, u32 j, const f32 *sc, int p3, int vu) {
             o->st[0] = z23_vr(o->st[0]);
             o->st[1] = z23_vr(o->st[1]);
         }
-    }
+    } else if (p3 && (z23[j].t[3] & 0xFFFF) == 0x11)
+        z23_shine(z23[j].t, o->st);
 }
 static void z23_lerp(Z23V *o, const Z23V *a, const Z23V *b, f32 t) {
     u32 k;
@@ -1227,7 +1284,12 @@ static u32 z23_plane_vu(const Z23V *in, u32 n, Z23V *out, u32 k, f32 s) {
 /* (host KH1_HOST_NATPCHECK, vu1_draw_rest.h nd_23_check) while z23_pkon is set, each triangle natp23eye clips: its
  * polygon after the near plane, its point count and the strip's flag word */
 #define Z23_PKMAX 256
+#ifdef KH1_N3DS /* (lazy.h) */
+static void *z23_pk_lz;
+#define z23_pk (*(Z23V (*)[Z23_PKMAX][8])kh1_lazy(&z23_pk_lz, sizeof(Z23V[Z23_PKMAX][8])))
+#else
 static Z23V z23_pk[Z23_PKMAX][8];
+#endif
 static u32 z23_pkn[Z23_PKMAX], z23_pkfw[Z23_PKMAX], z23_pkc;
 static int z23_pkon;
 /* the polygon in (n points) clipped by the plane d(v) = cl.w + s cl.z >= 0 (s -1: z <= w, 1: z >= -w) into out */
@@ -1407,6 +1469,13 @@ static u32 nd0_clip(u32 (*ob)[4], u32 n, const f32 (*cm)[4]) {
 /* 0.0.45 (natvb3): while nd3_rec is set, nd_23_build keeps each vertex's ST before the scroll and its scroll index (P3's
  * flag; 0 for P2), for kh1_natvb3_learn */
 static int nd3_rec;
+/* 2026-12-29 (the 3DS port; host KH1_HOST_NATP23CHIP): 1 where the GPU cuts at the near plane itself, behind the eye too (the
+ * 3DS's does: its clip volume is 0 <= z <= w): a kept P2 / P3 batch that plane cuts is drawn whole, as natmapc5 draws a map cell's,
+ * and natgrid replays it; only one past the far plane still goes the CPU's way.  Such a batch never seen whole is kept as well:
+ * nd3_whole has nd_23_build read it without the planes' tests (its F is then the GPU's to work out) */
+int kh1_vu1_nd23_chip;
+u32 kh1_vu1_nd23_chipb[2]; /* by program: batches drawn whole across the near plane */
+static int nd3_whole;
 static u32 nd3_st[Z23_MAX][2];
 static u8 nd3_fl[Z23_MAX];
 static __inline__ __attribute__((always_inline)) u32 nd_23_build(int p3, u32 (*ob)[4], const NcUp *const *e, u32 *tw,
@@ -1424,7 +1493,7 @@ static __inline__ __attribute__((always_inline)) u32 nd_23_build(int p3, u32 (*o
     if (!nv || 3 + nv * 2 + 4 > ND_QW || nv * 7u + 8 > DATA_QW) return 0;
     if (e && (nv > e[1]->num || nv > e[2]->num || nv > e[3]->num)) return 0;
     for (k = 0; k < 4; k++) {
-        sc[k] = fin(vf[27][k]);
+        sc[k] = nd_unit ? 1.0f : fin(vf[27][k]);
         sw[k] = fin(vf[1 + k][3]);
         sz[k] = fin(vf[1 + k][2]);
         for (j = 0; j < 4; j++) cm[k][j] = fin(vf[13 + k][j]);
@@ -1451,6 +1520,7 @@ static __inline__ __attribute__((always_inline)) u32 nd_23_build(int p3, u32 (*o
             for (k = 0; k < 4; k++) cv[k] = cu ? cb[k] : (u32)(s32)(s8)cb[k];
             tv[0] = tu ? th[0] : (u32)(s32)(s16)th[0];
             tv[1] = tu ? th[1] : (u32)(s32)(s16)th[1];
+            tv[2] = ts != 4 ? 0 : tu ? th[2] : (u32)(s32)(s16)th[2]; /* (the shine's normal) */
             tv[3] = ts == 4 ? th[3] : th[1]; /* (V2-16's w repeats t) */
             c = cv;
             t = tv;
@@ -1476,6 +1546,7 @@ static __inline__ __attribute__((always_inline)) u32 nd_23_build(int p3, u32 (*o
             for (k = 0; k < 4; k++) z23[j].p[k] = p[k], z23[j].c[k] = c[k];
             z23[j].t[0] = t[0];
             z23[j].t[1] = t[1];
+            z23[j].t[2] = t[2];
             z23[j].t[3] = t[3];
         }
         if (j < Z23_MAX) zo[j] = 0;
@@ -1484,7 +1555,9 @@ static __inline__ __attribute__((always_inline)) u32 nd_23_build(int p3, u32 (*o
          * in front of the eye only) */
         nf = eye ? z23_nflag(cz, cw) : cw > 0.0f && cz < -cw;
         if (!(cw > 0.0f)) behind++;
-        if (nf || !(cw > 0.0f) || (cz > cw && !far) || !(ws > 0.0f)) {
+        if (nd3_whole) { /* (kept only: where it lies is asked when it is drawn) */
+            if (!(ws > 0.0f)) ws = nd3_whole == 2 ? 1.0f / 65536.0f : 1.0f; /* (2: drawn now, not kept: F as it nears the eye) */
+        } else if (nf || !(cw > 0.0f) || (cz > cw && !far) || !(ws > 0.0f)) {
             /* only a point in front of the eye (w > 0) past the near plane is clipped here (the program's clipper has
              * five planes: z >= -w, x and y; past the far one it draws as the GPU does with P0's); behind the eye the
              * VU's CLIPW (|w|) and clipper do what the GS then shows, which the program does as before */
@@ -1527,12 +1600,19 @@ static __inline__ __attribute__((always_inline)) u32 nd_23_build(int p3, u32 (*o
         if (p3 && (fl = t[3] & 0xFFFF) != 0) {
             const u32 *uv;
             if (fl == 0x11) {
-                *why = 2;
-                return 0;
+                f32 st[2];
+                if (!nd_shine) {
+                    *why = 2;
+                    return 0;
+                }
+                z23_shine(t, st);
+                ob[rq + 1][0] = fo(st[0]);
+                ob[rq + 1][1] = fo(st[1]);
+            } else {
+                uv = mem[(15 + fl) & (DATA_QW - 1)]; /* lq.xy vf19, 15(vi08); add.xy vf09, vf09, vf19 */
+                ob[rq + 1][0] = fo(fin(ob[rq + 1][0]) + fin(uv[0]));
+                ob[rq + 1][1] = fo(fin(ob[rq + 1][1]) + fin(uv[1]));
             }
-            uv = mem[(15 + fl) & (DATA_QW - 1)]; /* lq.xy vf19, 15(vi08); add.xy vf09, vf09, vf19 */
-            ob[rq + 1][0] = fo(fin(ob[rq + 1][0]) + fin(uv[0]));
-            ob[rq + 1][1] = fo(fin(ob[rq + 1][1]) + fin(uv[1]));
         }
         ob[rq][0] = p[0];
         ob[rq][1] = p[1];
@@ -1602,6 +1682,39 @@ static int nd3_box_in(const f32 *bx) {
 /* 0.0.46: 1 when every one of the batch's nv positions (V4-32 at p) passes nd_23_build's own test (w > 0, inside both
  * z planes, the screen w > 0), the same arithmetic: the 0.0.45 log's Destiny Islands had ~35 % of the found entries
  * drawn by the CPU for their box, whose corners were outside where no vertex was */
+/* 1 when none of the batch's positions is past the far plane in front of the eye (vu1.c m23_far_pt's test): the box's corners, then
+ * the positions' own */
+static int nd3_near_only(const f32 *bx, const u32 *p, u32 nv, const f32 (*cm)[4]) {
+    u32 i;
+    { /* most: the box's one corner that is the farthest (z less w is linear in the position) is not past it, nor then any other */
+        const f32 k = 1.0f - 1.0f / 4096.0f;
+        f32 g = cm[3][2] - cm[3][3] * k, a = cm[0][2] - cm[0][3] * k, b = cm[1][2] - cm[1][3] * k, c = cm[2][2] - cm[2][3] * k;
+        g += a * (a >= 0.0f ? bx[3] : bx[0]) + b * (b >= 0.0f ? bx[4] : bx[1]) + c * (c >= 0.0f ? bx[5] : bx[2]);
+        if (g < 0.0f) return 1;
+    }
+    for (i = 0; i < 8; i++) {
+        f32 x = bx[i & 1 ? 3 : 0], y = bx[i & 2 ? 4 : 1], z = bx[i & 4 ? 5 : 2];
+        f32 cz = ((cm[0][2] * x + cm[1][2] * y) + cm[2][2] * z) + cm[3][2];
+        f32 cw = ((cm[0][3] * x + cm[1][3] * y) + cm[2][3] * z) + cm[3][3];
+        if (cw > 0.0f && !(cz <= cw - cw * (1.0f / 4096.0f))) break;
+    }
+    if (i == 8) return 1;
+    for (i = 0; i < nv; i++, p += 4) {
+        f32 x = fin(p[0]), y = fin(p[1]), z = fin(p[2]);
+        f32 cz = ((cm[0][2] * x + cm[1][2] * y) + cm[2][2] * z) + cm[3][2];
+        f32 cw = ((cm[0][3] * x + cm[1][3] * y) + cm[2][3] * z) + cm[3][3];
+        if (cw > 0.0f && cz > cw) return 0;
+    }
+    return 1;
+}
+static int nd3_chip_ok(int p3, const f32 *bx, const u32 *p, u32 nv) {
+    f32 cm[4][4], sw[4];
+    if (!kh1_vu1_nd23_chip) return 0;
+    nd3_box_mat(cm, sw);
+    if (!nd3_near_only(bx, p, nv, (const f32(*)[4])cm)) return 0;
+    kh1_vu1_nd23_chipb[p3]++;
+    return 1;
+}
 static int nd3_verts_in(const u32 *p, u32 nv) {
     f32 cm[4][4], sw[4];
     u32 k, j;
@@ -1634,12 +1747,28 @@ static int nd_23(u32 pc, int p3) {
         const u32 *h = e[0]->w, *w[4];
         u32 nv = h[0] & 0x7FFF, fmt = (e[2]->imm >> 14 & 1) | (e[3]->imm >> 14 & 1) << 1 | ((e[3]->cmd & 0x7F) == 0x6D) << 2,
             k, learn = 1;
+        int tint = nd_tint(vf[27]) && (fmt & 1);
+        const u32 *key = tint ? nd_one : vf[27];
         KH1NatVb *ce;
         for (k = 0; k < 4; k++) w[k] = e[k]->w;
+        if (kh1_vu1_grid_rec && nd_once && kh1_vu1_nd23_chip && nv && nv <= Z23_MAX && nv <= e[1]->num && nv <= e[2]->num &&
+            nv <= e[3]->num && !(p3 && (fmt & 4) && ((const u16 *)w[3])[3] > 0x10) && !kh1_natvb3_find(w, nv, p3 ? 3 : 2, key, fmt)) {
+            u32 t2, w2 = 0; /* (nd_0's: the map's own, never seen) */
+            nd3_rec = nd3_whole = 1;
+            nd_unit = tint;
+            if (nd_23_build(p3, nd_chk, e, &t2, &w2) && nd_chk[0][1] == 1) {
+                kh1_natvb_once = 1;
+                kh1_natvb3_learn(w, nv, p3 ? 3 : 2, key, fmt, nd_chk[0], (const u32 (*)[2])nd3_st, nd3_fl);
+                kh1_natvb_once = 0;
+                nd_once_n[1]++;
+            }
+            nd3_rec = nd3_whole = nd_unit = 0;
+        }
         if (nv && nv <= e[1]->num && nv <= e[2]->num && nv <= e[3]->num &&
-            (ce = kh1_natvb3_find(w, nv, p3 ? 3 : 2, vf[27], fmt)) != 0 && kh1_natvb0_same(ce)) {
+            (ce = kh1_natvb3_find(w, nv, p3 ? 3 : 2, key, fmt)) != 0 && kh1_natvb0_same(ce)) {
             learn = 0;
-            if (nd3_box_in(kh1_natvb3_box_of(ce)) || (nd3_verts_in(w[1], nv) && ++kh1_natvb3_vert)) {
+            if (kh1_vu1_nd23_chip ? nd3_chip_ok(p3, kh1_natvb3_box_of(ce), w[1], nv)
+                                  : nd3_box_in(kh1_natvb3_box_of(ce)) || (nd3_verts_in(w[1], nv) && ++kh1_natvb3_vert)) {
                 f32 m[4][4];
                 u32 fog[4];
                 fog[0] = fo(fin(vf[p3 ? 30 : 12][3]));
@@ -1655,6 +1784,7 @@ static int nd_23(u32 pc, int p3) {
                 }
                 nd0_mat(m);
                 n = kh1_natvb3_payload(ce, ob, (const u32 *)m, fog, p3 ? (const u32 (*)[4])mem[16] : 0);
+                if (tint) nd_tint_rows(ob + 4 + KH1_NAT_MAP_SC, vf[27]);
                 tw = h[3];
                 if (kh1_vu1_grid_rec) { /* 0.0.52 (natgrid.c, P2 / P3 cells): what this hit read, for the cell recorded */
                     for (k = 0; k < 4; k++) kh1_vu1_grid_w[k] = w[k];
@@ -1674,10 +1804,18 @@ static int nd_23(u32 pc, int p3) {
             }
             kh1_natvb3_box++; /* (the CPU's path this frame: its clipping or the program's) */
         } /* (a stale entry is dropped by kh1_natvb0_same and learned again) */
-        nd3_rec = learn && nv <= Z23_MAX;
+        nd3_rec = learn && nv <= Z23_MAX && !tint;
         if ((n = nd_23_build(p3, ob, e, &tw, &why)) != 0) {
-            if (nd3_rec && ob[0][1] == 1) kh1_natvb3_learn(w, nv, p3 ? 3 : 2, vf[27], fmt, ob[0], (const u32 (*)[2])nd3_st, nd3_fl);
+            if (nd3_rec && ob[0][1] == 1) kh1_natvb3_learn(w, nv, p3 ? 3 : 2, key, fmt, ob[0], (const u32 (*)[2])nd3_st, nd3_fl);
             nc_drop();
+        }
+        if (learn && kh1_vu1_nd23_chip && nv <= Z23_MAX && (tint || (!n && why == 1))) { /* cut by the near plane, or tinted: kept from now on */
+            u32 t2, w2 = 0;
+            nd3_rec = nd3_whole = 1;
+            nd_unit = tint;
+            if (nd_23_build(p3, nd_chk, e, &t2, &w2) && nd_chk[0][1] == 1)
+                kh1_natvb3_learn(w, nv, p3 ? 3 : 2, key, fmt, nd_chk[0], (const u32 (*)[2])nd3_st, nd3_fl);
+            nd3_whole = nd_unit = 0;
         }
         nd3_rec = 0;
     } else if (nc_n && nc_a(e) && (n = nd_23_build(p3, ob, e, &tw, &why)) != 0) nc_drop();
@@ -1963,7 +2101,11 @@ static int ndg_more_done;
 #define NDG_MORE_BLKS() (NDG_MORE() & 2)   /* (bit 1: more than 30 colour blocks) */
 /* the matrices of colour blocks and scroll rows an entry may have: natmats - 2 with #198 (30 at least, as before), else
  * 30 as before */
+#ifdef KH1_N3DS
+static u32 ndg_mlim(void) { return 21; } /* (host/n3ds/gpu.c MATS) */
+#else
 static u32 ndg_mlim(void) { return kh1_nat_mats < KH1_NAT_MATS ? kh1_nat_mats : KH1_NAT_MATS; }
+#endif
 static u32 ndg_blim(void) {
     u32 m = ndg_mlim(), more = NDG_MORE_BLKS(); /* (NDG_MORE first: the host's switches read) */
     if (kh1_natvbgum_cb) return more ? NDG_BLKS : KH1_GUM_BLKS; /* (#279: a row each; the matrices: nd_gum's learn) */
@@ -2298,6 +2440,14 @@ static u32 ndg_mats_keep(u32 base, int c1, const u32 *blk, u32 ncbw, int vq) {
  * sx, sy, as nd_gum reads them; rows 1-3 0): 3 + ceil(ncb / 4) + ns, or 0 as ndg_mats_full.  No 4 x 4 product a block:
  * a block is its multiplier's four lanes (fin), tested as before (each lane >= 0, vf12.w x w >= 0).  keep (gumhand):
  * matrices 0-2 kept while vf01-12 are (ndg_kvf), each row written only where it changed, ndg_ver moved when one did */
+/* 2026-12-31 (3DS): a kept batch's material colours as read from its held unpacks, by its entry.  They are among the words the entry's hash was
+ * taken of (kh1_natvbgum_learn: an index past the hashed qwords is never kept), so an entry's are always the same; read out of the packed form again
+ * for each part of each picture they were a third of the game core's work in the flight.  C1's lie elsewhere (qw 992 on) and are read as before */
+#define NDG_CR 256
+#define NDG_CRB 24
+static struct { const void *e, *src; u32 gh[2], ncb, row[NDG_CRB][4]; } ndg_cr[NDG_CR];
+static const void *ndg_me; /* the entry ndg_skip found, for its ndg_mats alone, and what it was found under */
+static const u32 *ndg_mgw, *ndg_mrh;
 static u32 ndg_mats_cb(u32 base, int c1, const u32 *blk, u32 ncbw, int vq, u32 (*mt)[4][4], int keep) {
     u32 k, j, b, ncb = ncbw & 0xFF, ns = ncbw >> 8 & 0xFF, nbm = (ncb + 3) / 4, nk = 0, r[4], w12n;
     u32 *rows = mt[3][0];
@@ -2340,8 +2490,19 @@ static u32 ndg_mats_cb(u32 base, int c1, const u32 *blk, u32 ncbw, int vq, u32 (
     } else
         w12 = ndg_kw12;
     w12n = w12 < 0.0f;
+    u32 (*cr)[4] = 0, cn = 0; /* (its colours remembered; 1: to be, once all are read) */
+    if (ndg_me && vq && !c1 && ncb <= NDG_CRB) {
+        const u32 at = ((u32)(unsigned long)ndg_me >> 4 ^ (u32)(unsigned long)ndg_me >> 12) & (NDG_CR - 1);
+        cr = ndg_cr[at].row;
+        cn = ndg_cr[at].e != ndg_me || ndg_cr[at].src != ndg_mgw || ndg_cr[at].gh[0] != ndg_mrh[0] || ndg_cr[at].gh[1] != ndg_mrh[1] || ndg_cr[at].ncb != ncb;
+        if (cn) {
+            ndg_cr[at].e = 0;
+            for (b = 0; b < ncb; b++) memcpy(cr[b], ndg_vq(base + blk[b]), 16);
+            ndg_cr[at].e = ndg_me; ndg_cr[at].src = ndg_mgw; ndg_cr[at].gh[0] = ndg_mrh[0]; ndg_cr[at].gh[1] = ndg_mrh[1]; ndg_cr[at].ncb = ncb;
+        }
+    }
     for (b = 0; b < ncb; b++) {
-        const u32 *mw = vq ? ndg_vq((c1 ? 992 : base) + blk[b]) : mem[((c1 ? 992 : base) + blk[b]) & (DATA_QW - 1)];
+        const u32 *mw = cr ? cr[b] : vq ? ndg_vq((c1 ? 992 : base) + blk[b]) : mem[((c1 ? 992 : base) + blk[b]) & (DATA_QW - 1)];
         u32 *kr = ndg_cbraw[b];
         if (keep && kr[4] == ndg_kgen && kr[0] == mw[0] && kr[1] == mw[1] && kr[2] == mw[2] && kr[3] == mw[3]) {
             nk++; /* (the row its words gave, tested then) */
@@ -2803,8 +2964,15 @@ static GhK *gh_probe(const u32 *gw, u32 h0, u32 h1) {
  * lookups' used.  kh1_vu1_gm_n: [0] key slots found on the record, [1] batches keyed anew, [2] verdict slots found,
  * [3] routine slots read straight, [4] check mode: compared, [5] differed, [6] the pool full (records dropped) */
 u32 kh1_vu1_gm_n[7];
+#ifdef KH1_N3DS
+/* A full cache already falls back to the regular lookup and starts a new epoch.
+ * Bound and reserve it so takeoff never needs a large contiguous heap block. */
+#define GM_POOL 2048
+#define GM_RECS 512 /* matches GC_N in dmawalk.c */
+#else
 #define GM_POOL 16384
 #define GM_RECS 2048
+#endif
 typedef struct {
     const u32 *gw;
     u32 k[2], gi, vi, base[2], none[2], bo; /* (none[j]: bit i, the verdict's routine slot i written by no held unpack
@@ -3134,7 +3302,11 @@ static int ndg_skip(u32 pc, int kind, int pt, const u32 *gw, u32 *rk, u32 *rh) {
     ndg_part(pt, 1);
     if (!e) return 0;
     ncb = kh1_natvbgum_shape(e, &blk, &it, &kq) & 0xFFFF;
+    ndg_me = e;
+    ndg_mgw = gw;
+    ndg_mrh = rh;
     nm = ndg_mats(base, c1, blk, ncb, 1);
+    ndg_me = 0;
     ndg_sub(pt, 6);
     if (!nm) return 0; /* (nd_gum's path counts it, parsed for this frame's lights) */
     if (kh1_vu1_gumskip == 2) { /* check mode: written anyway, the decoded qwords against VU memory's then */
@@ -3877,8 +4049,14 @@ u32 kh1_vif1_gc_draw(const u32 (*o)[3], u32 n, void (*mark)(void), u32 slot, u32
  * the program as part of a fan whose first triangle faces away, are expected; "the program only" must stay 0 */
 static int tr_go(int prog, u32 pc);
 #define G3C_QW 16384
+#ifdef KH1_N3DS /* (lazy.h) */
+static void *g3c_q_lz;
+#define g3c_q (*(u32 (*)[G3C_QW][4])kh1_lazy(&g3c_q_lz, sizeof(u32[G3C_QW][4])))
+#else
+static u32 g3c_q[G3C_QW][4];
+#endif
 #define G3C_SEG 512
-static u32 g3c_q[G3C_QW][4], g3c_seg[G3C_SEG][3], g3c_nq, g3c_ns, g3c_lost;
+static u32 g3c_seg[G3C_SEG][3], g3c_nq, g3c_ns, g3c_lost;
 static void (*g3c_out)(const u32 *q, u32 nqw);
 static void g3c_put(const u32 *q, u32 nqw, u32 kind) {
     if (g3c_ns >= G3C_SEG || g3c_nq + nqw > G3C_QW) {
@@ -3905,7 +4083,14 @@ typedef struct {
     u32 tme, fl;
 } G3Tri;
 #define G3C_TRI 8192
+#ifdef KH1_N3DS /* (lazy.h) */
+static void *g3c_nt_lz;
+#define g3c_nt (*(G3Tri (*)[G3C_TRI])kh1_lazy(&g3c_nt_lz, sizeof(G3Tri[G3C_TRI])))
+static void *g3c_pt_lz;
+#define g3c_pt (*(G3Tri (*)[G3C_TRI])kh1_lazy(&g3c_pt_lz, sizeof(G3Tri[G3C_TRI])))
+#else
 static G3Tri g3c_nt[G3C_TRI], g3c_pt[G3C_TRI];
+#endif
 static u32 g3c_runs, g3c_back, g3c_both, g3c_nat, g3c_natz, g3c_prog, g3c_attr, g3c_texk, g3c_texbad, g3c_bad, g3c_shown;
 static u32 g3c_prog_big, g3c_attr_big; /* of them, triangles of a pixel or more (|cross| >= 512 in 12.4) */
 static int g3c_big(const G3Tri *t) {
@@ -4970,6 +5155,41 @@ leave:
     kh1_vu1_drawn++;
     tpc = 6 & (MICRO_N - 1);
     return 1;
+}
+
+/* 2026-12-31: P17, "never seen running on any route": the giant Ursula is drawn by it (lm17.ard, room 9,16; its spawn record asks for full clipping), and worked
+ * out point by point it took the game's core 46 to 66 ms a picture.  Its stream, slots and bone sums are P13's; what the VU clips the graphics chip clips here.
+ * Only where it keeps things differs (the listings side by side): the index pointer in vi06 (P13: vi08), the palette's base in vi08 (vi06), the lane's return
+ * address in vi07, two on (vi09), PRIM's flags in VU memory 60.w (vi12), and it waits at 9 (6).  So nd_13 with those as it knows them, and back */
+int kh1_vu1_draw_p17 = 1;
+u32 kh1_vu1_nd17_runs, kh1_vu1_nd17_back;
+static int nd_17(u32 pc) {
+    const u16 i6 = (u16)vi[6], i7 = (u16)vi[7], i8 = (u16)vi[8], i9 = (u16)vi[9], i12 = (u16)vi[12], i13 = (u16)vi[13];
+    const u32 lane = i7 & (MICRO_N - 1);
+    int r;
+    if (pc != 9 || (lane != 0x23 && lane != 0x27 && lane != 0x2b && lane != 0x2f)) { kh1_vu1_nd17_back++; return 0; }
+    vi[6] = i8;
+    vi[8] = i6;
+    vi[9] = (u16)(i7 - 2);
+    vi[12] = (u16)mem[60][3];
+    vi[13] = 0x8000;
+    r = nd_13(6);
+    if (r) {
+        const u16 a = (u16)vi[8], b = (u16)vi[6], c = (u16)(vi[9] + 2);
+        vi[6] = a;
+        vi[7] = c;
+        vi[8] = b;
+        tpc = 9;
+        kh1_vu1_nd17_runs++;
+    } else {
+        vi[6] = i6;
+        vi[8] = i8;
+        kh1_vu1_nd17_back++;
+    }
+    vi[9] = i9;
+    vi[12] = i12;
+    vi[13] = i13;
+    return r;
 }
 
 /* 2026-10-31: KH1_HOST_NATCHECK=1 for P13 too: the program runs, and its output (from top + 0x1E0: per record the GIF

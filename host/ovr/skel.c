@@ -11,6 +11,11 @@ void kh1c_func_00162c5c(f32 (*d)[4], f32 (*a)[4], f32 (*b)[4]);
 void kh1c_func_00162848(f32 *d, f32 (*m)[4], const f32 *v);
 void kh1c_func_00162cd0(const f32 *rot, const f32 *t, f32 (*m)[4]);
 
+#if !defined(OVR_NEON) && defined(KH1_N3DS)
+/* 2026-12-31: 1 the products of host/n3ds/fast.S and ik.c's run of plain bones, 0 the forms of before (a comparison) */
+int kh1_bone_fast = 1;
+#endif
+
 OvrCosSin kh1_ovr_cs[4096];
 u32 kh1_ovr_cs_n[2];
 

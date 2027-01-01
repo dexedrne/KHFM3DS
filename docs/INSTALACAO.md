@@ -1,6 +1,6 @@
 # Instalação do port kh1-vita PT-BR
 
-> Este documento descreve o build PT-BR (`make vita LANG=ptbr`). O build padrão em inglês está no [README](../README.md).
+> Este documento descreve o build PT-BR (`make vita LANG=ptbr`). O build padrão em inglês está no [README](../README.vita.md).
 
 O primeiro pacote com vitaGL é `build/VPK/KH-Vita-0.0.4.vpk`. Os pacotes anteriores foram preservados para comparação.
 

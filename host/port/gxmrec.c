@@ -142,8 +142,7 @@ static void begin_scene(KH1GxmRec *g, const KH1CmdRec *r, Bound *b, u32 pass) {
 int kh1_gxm_fragcut = 1;
 u32 kh1_gxm_fragcut_draws, kh1_gxm_fragcut_exact;
 /* the command's pipeline, or `out` filled with its cheaper equal; *exact: it must run in the exact form */
-static const KH1PipeKey *frag_cut(const KH1CmdRec *r, const KH1Cmd *k, KH1PipeKey *out, u8 *exact) {
-    const KH1PipeKey *q = &k->d->pipe[0];
+static const KH1PipeKey *frag_cut(const KH1CmdRec *r, const KH1Cmd *k, const KH1PipeKey *q, KH1PipeKey *out, u8 *exact) {
     const KH1ShaderKey *s = &q->shader;
     *exact = 0;
     if (!kh1_gxm_fragcut || k->d->n != 1 || k->d->setup || k->nmat || k->xv || k->xi32 || !k->hasv || k->lost || !k->nv || k->nv > 384) return q;
@@ -165,6 +164,13 @@ static const KH1PipeKey *frag_cut(const KH1CmdRec *r, const KH1Cmd *k, KH1PipeKe
     kh1_gxm_fragcut_draws++;
     return out;
 }
+
+#ifdef KH1_N3DS /* (host/n3ds/render.c, which makes no calls of the commands: q is k's pipeline as it stands) */
+const KH1PipeKey *kh1_gxm_frag_cut(const KH1CmdRec *r, const KH1Cmd *k, const KH1PipeKey *q, KH1PipeKey *out) {
+    u8 exact;
+    return frag_cut(r, k, q, out, &exact);
+}
+#endif
 
 /* 2026-11-15 (sampler.h kh1_sampler_tile, the Vita's regtile): the backend binds a tile texture or the cache's entry
  * by the sampler of the command that sets the texture, so two draws of one TEX0 whose REGION_REPEAT tiles differ (or
@@ -193,7 +199,7 @@ static void draw(KH1GxmRec *g, const KH1CmdRec *r, Bound *b, u32 ci) {
     }
     for (i = 0; i < d->n; i++) ps[n++] = &d->pipe[i];
     if (!n || !k->nv) return;
-    if (n == 1) ps[0] = frag_cut(r, k, &cut, &exact);
+    if (n == 1) ps[0] = frag_cut(r, k, ps[0], &cut, &exact);
     /* the texture: the cache's entry or a target's own (the same for every GPU draw of the command) */
     if (d->pipe[0].shader.tex &&
         (!b->tex || b->tslot != k->tslot || b->pslot != k->pslot || b->src != src || b->sreg != k->sreg || b->wtex != k->wtex || b->tex0_lo != d->tex0_lo ||

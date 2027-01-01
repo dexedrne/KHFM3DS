@@ -24,6 +24,7 @@
  * translated programs (vu1_tr.c) then give the same bits however each is compiled */
 #pragma GCC target("sse2", "fpmath=sse")
 #endif
+#include "platform/lazy.h"
 #include "common.h"
 #include "platform/vu1.h"
 
@@ -522,7 +523,13 @@ enum { VM_CODE = 1, VM_DATA, VM_RSP1, VM_OBPAID, VM_SWAPS };
 #define VM_OPS 2048
 #define VM_WORDS 65536
 static struct { u32 type, a, off, n; const u32 *src; } vm_op[VM_OPS];
-static u32 vm_ops, vm_words, vm_paying, vm_open, vm_ar[VM_WORDS];
+static u32 vm_ops, vm_words, vm_paying, vm_open;
+#ifdef KH1_N3DS /* (lazy.h) */
+static void *vm_ar_lz;
+#define vm_ar (*(u32 (*)[VM_WORDS])kh1_lazy(&vm_ar_lz, sizeof(u32[VM_WORDS])))
+#else
+static u32 vm_ar[VM_WORDS];
+#endif
 void kh1_vif1_keep(int slot);
 void kh1_vif1_back(int slot);
 const char *kh1_vif1_differs(int slot);
@@ -1942,6 +1949,42 @@ static inline void tr_step(u64 *a, u64 *b, u32 w) {
 }
 /* the longest translated program micro memory starts with: one pass over its words, as far as the longest program
  * whose first 16 words' hash matches (a miss costs 16 words) */
+#ifdef KH1_N3DS
+/* 2026-12-29 (the 3DS port): the programs found before, by their words: a game thread's picture loads some forty programs, one of a dozen,
+ * and each load was hashed whole again with two 64-bit products a word (3 to 6 % of the game's core).  The answer depends on the words
+ * the scan went over and on nothing else, so the same words give it */
+#define TRM_N 24u
+static struct { u32 *w; u32 n; int best; } trm[TRM_N];
+static u32 trm_n, trm_at;
+#include "bytesame.h"
+void *malloc(__SIZE_TYPE__);
+void free(void *);
+static int trm_find(const u32 *m, int *best) {
+    u32 i;
+    for (i = 0; i < trm_n; i++)
+        if (trm[i].w[0] == m[0] && trm[i].w[trm[i].n - 1] == m[trm[i].n - 1] && trm[i].w[trm[i].n / 2] == m[trm[i].n / 2] &&
+            kh1_bytes_same(trm[i].w, m, trm[i].n * 4)) {
+            *best = trm[i].best;
+            if (i) { /* (towards the front: the often loaded first) */
+                __typeof__(trm[0]) x = trm[i];
+                trm[i] = trm[i - 1];
+                trm[i - 1] = x;
+            }
+            return 1;
+        }
+    return 0;
+}
+static void trm_keep(const u32 *m, u32 n, int best) {
+    u32 i = trm_n < TRM_N ? trm_n : trm_at++ % TRM_N, *w = (u32 *)malloc(n * 4);
+    if (!w) return;
+    if (i == trm_n) trm_n++;
+    else free(trm[i].w);
+    memcpy(w, m, n * 4);
+    trm[i].w = w;
+    trm[i].n = n;
+    trm[i].best = best;
+}
+#endif
 static int tr_find(void) {
     int i = 0, k, best = -1;
     u32 j, want = 16;
@@ -1949,6 +1992,9 @@ static int tr_find(void) {
     const u32 *m = &micro[0][0];
     if (tr_gen == micro_gen) return tr_cur;
     tr_gen = micro_gen;
+#ifdef KH1_N3DS
+    if (trm_find(m, &best)) return tr_cur = best;
+#endif
     for (j = 0; j < want && j < MICRO_N * 2; j++) {
         tr_step(&a, &b, m[j]);
         if (j + 1 == 16) {
@@ -1960,6 +2006,9 @@ static int tr_find(void) {
             if (tr_progs[i].n * 2 == j + 1 && (j + 1 <= 16 || tr_progs[i].h16 == h16) && tr_progs[i].ha == a &&
                 tr_progs[i].hb == b && (kh1_vu1_tr_ovl || tr_progs[i].num < 100)) best = i;
     }
+#ifdef KH1_N3DS
+    trm_keep(m, j, best);
+#endif
     return tr_cur = best;
 }
 
@@ -2191,6 +2240,7 @@ static void start_run(u32 pc) {
                                 (tr_progs[prog].num == 15 && kh1_vu1_draw_p15 && nd_18(pc, 15)) ||
                                 (tr_progs[prog].num == 10 && kh1_vu1_draw_p10 && nd_10(pc)) ||
                                 (tr_progs[prog].num == 13 && kh1_vu1_draw_p13 && nd_13(pc)) ||
+                                (tr_progs[prog].num == 17 && kh1_vu1_draw_p17 && nd_17(pc)) ||
                                 (tr_progs[prog].num == 0 && kh1_vu1_draw_p0 && nd_0(pc, 0)) ||
                                 (tr_progs[prog].num == 4 && kh1_vu1_draw_p0 && kh1_vu1_draw_p4 && nd_0(pc, 1)) ||
                                 (tr_progs[prog].num == 2 && kh1_vu1_draw_p23 && nd_23(pc, 0)) ||
@@ -2300,12 +2350,15 @@ static u32 grid_f;
  * (natdraw.h "P2 / P3 entries"); grid_rows holds those rows for the chain (u_m[4 ..]) */
 int kh1_vu1_grid_kind;
 static u32 grid_rows[KH1_NAT_MAP_MATS * 4 - 4][4];
-static u32 rows_ver = 1, sc_ver = 1; /* (rowsonce, 0.4.38: moved when grid_m / grid_rows / grid_f, or the scale, change) */
+u32 kh1_vu1_rows_ver = 1; /* (natgrid.c: a chain's state worked out anew) */
+#define rows_ver kh1_vu1_rows_ver
+static u32 sc_ver = 1; /* (rowsonce, 0.4.38: moved when grid_m / grid_rows / grid_f, or the scale, change) */
 /* 0.0.63 (natgrid.c natgridchain): what ready works out from the VU's state (the matrix, F, the fog and scroll rows, the
  * P3 box test's matrix) once a chain: the replays between two walks change none of it (natgrid.c calls
  * kh1_vu1_grid_unready from kh1_natgrid_flush, which the walk calls before anything it walks and at each chain's end) */
 int kh1_vu1_grid_once = 1;
-static int grid_rdy = -1; /* the kind it was worked out for, -1 none */
+int kh1_vu1_grid_rdy = -1; /* the kind it was worked out for, -1 none */
+#define grid_rdy kh1_vu1_grid_rdy
 static f32 grid_cm[4][4], grid_sw[4];
 /* 2026-11-13 (natmap C2, docs/native-map-renderer.md "C2"): the chain's state from the game's own set-up data (C1's
  * map: VU qw 0-47 as tags 0 / 1 unpack them).  P qw 12-15, W qw 8-11 folded with m (qw 0-3) as the set-up program
@@ -2355,6 +2408,17 @@ static void c2_check(int kind) {
     s->what[kind] |= d;
 }
 void kh1_vu1_grid_unready(void) { grid_rdy = -1; }
+/* (nd_tint) the chain's colour scale is the shader's to apply: its rows, P0's F with them (its payloads are then the map form's) */
+static int grid_sc;
+static void grid_tint(int kind) {
+    const u32 *v = kind ? vf[27] : vf[31];
+    grid_sc = nd_tint(v);
+    if (!kind) {
+        memset(grid_rows, 0, sizeof grid_rows);
+        grid_rows[0][0] = fo((f32)grid_f);
+    }
+    if (grid_sc) nd_tint_rows(grid_rows + KH1_NAT_MAP_SC - 4, v);
+}
 /* 2026-11-18 (natmapcall=1, docs/dma-vif-native.md 1b; dmawalk.c nmc_send): a grid chain whose set-up tags were not run
  * through VIF1 / VU1 (taken lazily, only if a cell of it has to be walked).  grid_ready then takes the chain's state from
  * the game's data (C2) and leaves out what only the set-up run makes true: the program's PC at its entry or idle, the map
@@ -2389,6 +2453,7 @@ int kh1_vu1_grid_ready(void) {
         if (!kind) {
             grid_f = (u32)(s32)fin(C2_I) & 0xFF;
             fs_note(1, (f32)grid_f);
+            grid_tint(0);
             return 1;
         }
         fs_note(6 + 2 * (u32)(kind - 1), fin(a));
@@ -2398,6 +2463,7 @@ int kh1_vu1_grid_ready(void) {
         grid_rows[0][0] = fo(fin(a));
         grid_rows[0][1] = fo(fin(b));
         for (k = 1; kind == 2 && k <= KH1_NAT_MAP_SCROLLS; k++) memcpy(grid_rows[1 + k], c2_q[15 + k], 16);
+        grid_tint(kind);
         return 1;
     }
     nd0_mat(grid_m);
@@ -2406,6 +2472,7 @@ int kh1_vu1_grid_ready(void) {
     if (!kind) {
         grid_f = (u32)(s32)fin(i_reg) & 0xFF;
         fs_note(1, (f32)grid_f);
+        grid_tint(0);
         return 1;
     }
     fs_note(6 + 2 * (u32)(kind - 1), fin(vf[kind == 2 ? 30 : 12][3])); /* (2026-11-10: the log's fog inputs) */
@@ -2415,12 +2482,14 @@ int kh1_vu1_grid_ready(void) {
     grid_rows[0][0] = fo(fin(vf[kind == 2 ? 30 : 12][3])); /* u_m[4]: (A, B, 0, 0), nd_23's fog */
     grid_rows[0][1] = fo(fin(vf[31][3]));
     for (k = 1; kind == 2 && k <= KH1_NAT_MAP_SCROLLS; k++) memcpy(grid_rows[1 + k], mem[15 + k], 16); /* u_m[5 + k] */
+    grid_tint(kind);
     return 1;
 }
 /* a batch's entry as nd_0 (P2 / P3: nd_23) finds it (after ready), 0 when it has none now */
 const void *kh1_vu1_grid_find(const u32 *const *w, u32 nv, u32 fmt) {
-    if (kh1_vu1_grid_kind) return kh1_natvb3_find(w, nv, kh1_vu1_grid_kind == 2 ? 3 : 2, vf[27], fmt);
-    return kh1_natvb0_find(w, nv, 0, vf[31], grid_f, fmt);
+    if (grid_sc && !(fmt & 1)) return 0; /* (signed colours are not the shader's to scale: walked) */
+    if (kh1_vu1_grid_kind) return kh1_natvb3_find(w, nv, kh1_vu1_grid_kind == 2 ? 3 : 2, grid_sc ? nd_one : vf[27], fmt);
+    return kh1_natvb0_find(w, nv, 0, grid_sc ? nd_one : vf[31], grid_f, fmt);
 }
 /* 0.0.52: 1 when a P2 / P3 batch's entry draws this frame as nd_23's hit would (its bounds, or else its own positions,
  * inside the z planes with w > 0); 2026-11-10: P0's when nd_0's hit would draw it (natp0near: wholly in front of the
@@ -2436,15 +2505,34 @@ int kh1_vu1_grid_visible(const void *e, const u32 *pos, u32 nv) {
         return nd0_box_side(bx, (const f32(*)[4])cm) == 1 || nd0_verts_side(pos, nv, 4, (const f32(*)[4])cm) == 1;
     }
     if (kh1_vu1_grid_once && grid_rdy == kh1_vu1_grid_kind) /* (0.0.63: the chain's matrix, worked out once) */
-        return nd3_box_in_m(kh1_natvb3_box_of((const KH1NatVb *)e), (const f32(*)[4])grid_cm, grid_sw) ||
-               nd3_verts_in(pos, nv);
+        return kh1_vu1_nd23_chip ? nd3_near_only(kh1_natvb3_box_of((const KH1NatVb *)e), pos, nv, (const f32(*)[4])grid_cm)
+                                 : nd3_box_in_m(kh1_natvb3_box_of((const KH1NatVb *)e), (const f32(*)[4])grid_cm, grid_sw) ||
+                                       nd3_verts_in(pos, nv);
     return nd3_box_in(kh1_natvb3_box_of((const KH1NatVb *)e)) || nd3_verts_in(pos, nv);
+}
+/* 2026-12-30 (natgrid.c replay_pinned): 1 when grid_visible is sure to say yes to every batch within the box (nd3_near_only's first test, of a function
+ * that is largest at one of the box's corners: what holds there holds for any box inside it; a little room for the sums' rounding) */
+int kh1_vu1_grid_clear(const f32 *bx) {
+    const f32 k = 1.0f - 1.0f / 4096.0f, (*cm)[4] = (const f32(*)[4])grid_cm;
+    f32 g, s, v[3];
+    u32 i;
+    if (!kh1_vu1_grid_kind) return !(kh1_vu1_nd0_near & 4);
+    if (!(kh1_vu1_grid_once && grid_rdy == kh1_vu1_grid_kind && kh1_vu1_nd23_chip)) return 0;
+    g = cm[3][2] - cm[3][3] * k;
+    s = g < 0 ? -g : g;
+    for (i = 0; i < 3; i++) {
+        const f32 a = cm[i][2] - cm[i][3] * k;
+        v[i] = a * (a >= 0.0f ? bx[3 + i] : bx[i]);
+        g += v[i];
+        s += v[i] < 0 ? -v[i] : v[i];
+    }
+    return g < -1e-5f * s;
 }
 int kh1_vu1_grid_same(const void *e) { return kh1_natvb0_same((KH1NatVb *)e); }
 /* 0.0.51 (natgrid.c's pinned cells): what a batch's lookup is keyed on besides its words (vf31's colour scale and F, the
  * chain's), and an entry kept by pointer */
 void kh1_vu1_grid_key(u32 *k) {
-    memcpy(k, kh1_vu1_grid_kind ? vf[27] : vf[31], 16); /* (0.0.52: P2 / P3's lookups are keyed on vf27, the chain's kind) */
+    memcpy(k, grid_sc ? nd_one : kh1_vu1_grid_kind ? vf[27] : vf[31], 16); /* (0.0.52: P2 / P3's lookups are keyed on vf27, the chain's kind) */
     k[4] = kh1_vu1_grid_kind ? 0x100u | (u32)kh1_vu1_grid_kind : grid_f;
 }
 u32 kh1_vu1_grid_gen(const void *e) { return kh1_natvb0_gen((const KH1NatVb *)e); }
@@ -2467,7 +2555,11 @@ void kh1_vu1_grid_draw(const void *e, u32 tw) {
     else { dbf = 1; tops = (base + ofst) & (DATA_QW - 1); }
     settle();
     ob = nd_out();
-    n = kh1_natvb0_payload((KH1NatVb *)e, ob, (const u32 *)grid_m);
+    if (grid_sc) {
+        n = kh1_natvb3_payload((KH1NatVb *)e, ob, (const u32 *)grid_m, grid_rows[0], 0);
+        memcpy(ob[4 + KH1_NAT_MAP_SC], grid_rows[KH1_NAT_MAP_SC - 4], 32);
+    } else
+        n = kh1_natvb0_payload((KH1NatVb *)e, ob, (const u32 *)grid_m);
     nd0_built = 1;
     nd0_p4 = 0;
     nd_give(ob, n);
@@ -2528,7 +2620,7 @@ void kh1_vu1_grid_draw_run(const void *const *e, const u32 *tw, u32 n) {
         grid_draw_run23(e, tw, n);
         return;
     }
-    if (2 + 2 * n + 4 > ND_QW) { /* (a kept cell has at most 255 batches: never) */
+    if (2 + 2 * n + (grid_sc ? KH1_NAT_MAP_MATS * 4 : 4) > ND_QW) { /* (a kept cell has at most 255 batches: never) */
         for (i = 0; i < n; i++) kh1_vu1_grid_draw(e[i], tw[i]);
         return;
     }
@@ -2539,7 +2631,7 @@ void kh1_vu1_grid_draw_run(const void *const *e, const u32 *tw, u32 n) {
         else { dbf = 1; tops = (base + ofst) & (DATA_QW - 1); }
     }
     settle();
-    ob = nd_out();
+    ob = grid_sc ? nd_out_n(2 + 2 * n + KH1_NAT_MAP_MATS * 4) : nd_out();
     kh1_natvb0_payload((KH1NatVb *)e[0], ob, (const u32 *)grid_m); /* the header, F and the first stub, as one batch's */
     for (i = 1; i < n; i++) /* the others' stubs after it, each with its own sequence number (natdraw.c; 0.0.51: the stub
                               * alone, not a whole payload with its matrix copied out of it) */
@@ -2547,9 +2639,15 @@ void kh1_vu1_grid_draw_run(const void *const *e, const u32 *tw, u32 n) {
     ob[0][1] = n;
     ob[0][3] = 2 * n;
     memcpy(ob[2 + 2 * n], grid_m, 64);
+    if (grid_sc) { /* the map form: F and the scale with the matrix */
+        ob[0][0] = KH1_NAT_MAGIC | KH1_NAT_MAP_PROG;
+        ob[0][2] = KH1_NAT_MAP_MATS;
+        ob[1][0] = 0;
+        memcpy(ob[2 + 2 * n + 4], grid_rows, sizeof grid_rows);
+    }
     nd0_built = 1;
     nd0_p4 = 0;
-    nd_give(ob, 2 + 2 * n + 4);
+    nd_give(ob, 2 + 2 * n + (grid_sc ? KH1_NAT_MAP_MATS * 4 : 4));
     mem[48][1] = tw[n - 1];
     kh1_vu1_drawn += n;
     tpc = 0x4e & (MICRO_N - 1);
@@ -3087,6 +3185,64 @@ int kh1_vu1_map23_rect(const f32 *box, f32 *r) {
     }
     return 1;
 }
+/* 2026-12-30 (natgrid.c p3_hold): map23_rect in whole numbers, 1 / one units, a unit outwards: the least w once, being linear, and no float compared (each
+ * of those stops this processor for its answer); 0 as there, or past 8192 */
+int kh1_vu1_map23_around(const f32 *box, f32 one, s32 *r) {
+    const f32 cx = (box[3] + box[0]) * 0.5f, cy = (box[4] + box[1]) * 0.5f, cz = (box[5] + box[2]) * 0.5f, ex = (box[3] - box[0]) * 0.5f, ey = (box[4] - box[1]) * 0.5f, ez = (box[5] - box[2]) * 0.5f;
+    const f32 w = grid_m[0][3] * cx + grid_m[1][3] * cy + grid_m[2][3] * cz + grid_m[3][3], wx = grid_m[0][3] * ex, wy = grid_m[1][3] * ey, wz = grid_m[2][3] * ez;
+    const f32 x = (grid_m[0][0] * cx + grid_m[1][0] * cy + grid_m[2][0] * cz + grid_m[3][0]) * one, xx = grid_m[0][0] * ex * one, xy = grid_m[1][0] * ey * one, xz = grid_m[2][0] * ez * one;
+    const f32 y = (grid_m[0][1] * cx + grid_m[1][1] * cy + grid_m[2][1] * cz + grid_m[3][1]) * one, yx = grid_m[0][1] * ex * one, yy = grid_m[1][1] * ey * one, yz = grid_m[2][1] * ez * one;
+    s32 lx = 0x7FFFFFFF, ly = 0x7FFFFFFF, hx = -0x7FFFFFFF, hy = -0x7FFFFFFF, far = (s32)(8192.0f * one);
+    u32 i;
+    if (grid_rdy < 1) return 0;
+    if (!(w - (__builtin_fabsf(wx) + __builtin_fabsf(wy) + __builtin_fabsf(wz)) * 1.00001f > 1e-5f)) return 0;
+    for (i = 0; i < 4; i++) { /* the four edges along z: both ends */
+        const f32 a = (i & 1 ? wx : -wx) + (i & 2 ? wy : -wy) + w, b = (i & 1 ? xx : -xx) + (i & 2 ? xy : -xy) + x, c = (i & 1 ? yx : -yx) + (i & 2 ? yy : -yy) + y;
+        const f32 k0 = 1.0f / (a - wz), k1 = 1.0f / (a + wz);
+        const s32 x0 = (s32)((b - xz) * k0), x1 = (s32)((b + xz) * k1), y0 = (s32)((c - yz) * k0), y1 = (s32)((c + yz) * k1);
+        if (x0 < lx) lx = x0;
+        if (x0 > hx) hx = x0;
+        if (x1 < lx) lx = x1;
+        if (x1 > hx) hx = x1;
+        if (y0 < ly) ly = y0;
+        if (y0 > hy) hy = y0;
+        if (y1 < ly) ly = y1;
+        if (y1 > hy) hy = y1;
+    }
+    if (lx <= -far || ly <= -far || hx >= far || hy >= far) return 0;
+    r[0] = lx - 1; r[1] = ly - 1; r[2] = hx + 1; r[3] = hy + 1;
+    return 1;
+}
+/* and n corners in a row, each once, on the screen in 1 / one units; 0 when one is behind the eye */
+int kh1_vu1_map23_places(const void *verts, u32 n, f32 one, s32 (*out)[2]) {
+    const KH1GpuVert *v = (const KH1GpuVert *)verts;
+    const f32 a0 = grid_m[0][0] * one, a1 = grid_m[1][0] * one, a2 = grid_m[2][0] * one, a3 = grid_m[3][0] * one, b0 = grid_m[0][1] * one, b1 = grid_m[1][1] * one, b2 = grid_m[2][1] * one,
+              b3 = grid_m[3][1] * one, c0 = grid_m[0][3], c1 = grid_m[1][3], c2 = grid_m[2][3], c3 = grid_m[3][3];
+    u32 i;
+    for (i = 0; i < n; i++) {
+        const f32 x = v[i].x, y = v[i].y, z = v[i].z, w = ((c0 * x + c1 * y) + c2 * z) + c3;
+        f32 k;
+        if (!(w > 1e-6f)) return 0;
+        k = 1.0f / w;
+        out[i][0] = (s32)((((a0 * x + a1 * y) + a2 * z) + a3) * k);
+        out[i][1] = (s32)((((b0 * x + b1 * y) + b2 * z) + b3) * k);
+    }
+    return 1;
+}
+/* 2026-12-30 (natgrid.c p3_*): the screen places (map23_rect's) of n triangles' corners, by the chain's matrix as it lies; 0 when one is behind the eye */
+int kh1_vu1_map23_screen(const void *verts, const u16 *ix, u32 n, f32 (*out)[2]) {
+    const KH1GpuVert *v = (const KH1GpuVert *)verts;
+    u32 i;
+    for (i = 0; i < n; i++) {
+        const f32 x = v[ix[i]].x, y = v[ix[i]].y, z = v[ix[i]].z, w = ((grid_m[0][3] * x + grid_m[1][3] * y) + grid_m[2][3] * z) + grid_m[3][3];
+        f32 k;
+        if (!(w > 1e-6f)) return 0;
+        k = 1.0f / w;
+        out[i][0] = (((grid_m[0][0] * x + grid_m[1][0] * y) + grid_m[2][0] * z) + grid_m[3][0]) * k;
+        out[i][1] = (((grid_m[0][1] * x + grid_m[1][1] * y) + grid_m[2][1] * z) + grid_m[3][1]) * k;
+    }
+    return 1;
+}
 int kh1_vu1_map23_pts_in(const void *verts, u32 n) {
     const KH1GpuVert *v = (const KH1GpuVert *)verts;
     f32 cm[4][4], sw[4];
@@ -3303,6 +3459,9 @@ static BdChain *bd_set(u32 addr) {
 }
 /* the set's way kept for this chain with this program and key, or 0 and in *nr the nearest one and how near (0 no way
  * has the address, 1 one with another length, 2 another program, 3 another key) */
+/* (natdraw.c kh1_natvb_bydraw) a kept chain stands for any colour and fog: they are its payloads' headers' alone */
+extern int kh1_natvb_bydraw;
+#define BD_BYKEY(c, cc, ff) (kh1_natvb_bydraw || ((c)->rgba == (cc) && (c)->f == (ff)))
 static BdChain *bd_find(u32 addr, u32 n, u32 num, u32 rgba, u32 f, u32 fl, int *near, BdChain **nr) {
     BdChain *s = bd_set(addr);
     int w, k;
@@ -3312,7 +3471,7 @@ static BdChain *bd_find(u32 addr, u32 n, u32 num, u32 rgba, u32 f, u32 fl, int *
         BdChain *c = &s[w];
         if (!c->id || c->addr != addr) continue;
         k = c->n != n ? 1 : c->num != num ? 2 : 3;
-        if (k == 3 && c->rgba == rgba && c->f == f && c->fl == fl) return c;
+        if (k == 3 && BD_BYKEY(c, rgba, f) && c->fl == fl) return c;
         if (k > *near) {
             *near = k;
             *nr = c;
@@ -3400,7 +3559,7 @@ void kh1_vu1_bdraw_rec_end(void) {
     /* (natbjoin: kept again with the same entries, e.g. after a refusal for the VU's state, it keeps its id, so the GPU
      * thread keeps what it made of it) */
     if (c->id && c->addr == bd_raddr && c->n == bd_rpk && c->num == bd_rnum && !memcmp(c->e, bd_re, bd_rpk * sizeof bd_re[0]) &&
-        c->rgba == bd_rkey[0] && c->f == bd_rkey[1] && c->fl == bd_rkey[2]) { /* (the key: the entries' own, so the same) */
+        BD_BYKEY(c, bd_rkey[0], bd_rkey[1]) && c->fl == bd_rkey[2]) { /* (the key: the entries' own, so the same) */
         kh1_vu1_bd_kept++;
         kh1_rb_n[KH1_RB_REC + 2]++;
         return;
@@ -3486,6 +3645,10 @@ typedef struct {
     s32 last[3];
 } BdTp;
 #define BD_AR_WORDS (1u << 19) /* 2 MiB */
+#ifdef KH1_N3DS /* small until the 3D is drawn there (host/n3ds/README.md) */
+#undef BD_AR_WORDS
+#define BD_AR_WORDS (1u << 16)
+#endif
 static u32 bd_ar[BD_AR_WORDS] __attribute__((aligned(16)));
 static u32 bd_ar_head, bd_ar_epoch = 1;
 static BdTp *bd_tpl_of(const BdChain *c) {
@@ -3742,7 +3905,7 @@ static int bd_would(u32 (*tags)[2], u32 n, int p13) {
     if (kh1_vu1_bd_keyed) c = bd_find(tags[0][0], n, num, rgba, f, fl, &near, &nr);
     else {
         c = bd_at(tags[0][0]);
-        if (c->addr != tags[0][0] || c->n != n || c->num != num || c->rgba != rgba || c->f != f || c->fl != fl) c = 0;
+        if (c->addr != tags[0][0] || c->n != n || c->num != num || !BD_BYKEY(c, rgba, f) || c->fl != fl) c = 0;
     }
     if (!c || !bd_pin_skip(c)) return 0;
     if (p13) {
@@ -3839,7 +4002,7 @@ static int bd_draw(u32 (*tags)[2], u32 n, int dry, int shaped) {
     bd_key(num, &rgba, &f, &fl);
     skip = bd_pin_skip(c);
     if (kh1_vu1_bd_tpl && num != 13 && (tp = bd_tpl_of(c)) != 0) { /* natonetpl: the tags and the entries as when it was made */
-        int ok = c->rgba == rgba && c->f == f && c->fl == fl;
+        int ok = BD_BYKEY(c, rgba, f) && c->fl == fl;
         /* (#232, natp18pin: pin, an entry has left the lookup since they were last found pinned, so each is tested; else
          * all still are and none is read.  Check mode: tested anyway, stood noting the count would have skipped it) */
         const int stood = kh1_vu1_p18pin && c->tpin == kh1_natvb_unpins, pin = !stood || kh1_vu1_p18pin == 2;
@@ -3883,7 +4046,7 @@ static int bd_draw(u32 (*tags)[2], u32 n, int dry, int shaped) {
         /* (pin: an entry has left the lookup since its entries were last found pinned, so each is tested; else all still
          * are, and none is read) */
         const int pin = c->tpin != kh1_natvb_unpins;
-        int ok = c->rgba == rgba && c->f == f && c->fl == fl && kh1_natvb_valid();
+        int ok = BD_BYKEY(c, rgba, f) && c->fl == fl && kh1_natvb_valid();
         for (i = 0; i < n; i++) {
             if (pin) kh1_natvb0_prefetch(c->e[i]);
             __builtin_prefetch((const u32 *)(unsigned long)tags[i][0]);
@@ -4034,6 +4197,7 @@ static int bd_draw(u32 (*tags)[2], u32 n, int dry, int shaped) {
                 for (m = 0; m < p->nmat; m++)
                     memcpy(ob[p->img + m * 4], pl[m] >= 0 ? d + pl[m] * 4 : reg[-1 - pl[m]], 64);
             }
+            if (kh1_natvb_bydraw) ob[1][0] = rgba, ob[1][1] = f;
             if (rb2) { /* (rbtime=2: the image and its numbers, the matrices; ~2 us of clock reads a packet) */
                 u32 rz = kh1_vu1_clock();
                 kh1_rb_us[KH1_RB_IMG] += rm - ra;
@@ -4135,6 +4299,7 @@ static int bd_draw(u32 (*tags)[2], u32 n, int dry, int shaped) {
                 if (rbq) ri = kh1_vu1_clock();
                 for (m = 0; m < p->nmat; m++) memcpy(ob[p->img + m * 4], pl[m] >= 0 ? d + pl[m] * 4 : reg[-1 - pl[m]], 64);
             }
+            if (kh1_natvb_bydraw) ob[1][0] = rgba, ob[1][1] = f;
             if (ob == nd_buf) memcpy(nd_mat, ob[p->img], p->nmat * 64); /* (as kh1_natvb_payload with nd_mat) */
             if (bat) sq[i] = seq;
             else if (!kh1_natvb_dry) kh1_natvb_tpl_seq(c->e[i], seq);
@@ -4228,6 +4393,7 @@ static int bd_draw(u32 (*tags)[2], u32 n, int dry, int shaped) {
                 seq = ++kh1_natvb_seq;
                 if (!seq) seq = ++kh1_natvb_seq;
                 for (r = 3; r < img; r += 2) ob[r][3] = seq;
+                if (kh1_natvb_bydraw) ob[1][0] = rgba, ob[1][1] = f;
                 ri = kh1_vu1_clock();
                 nm = kh1_natvb_tpl_plan(e, pl, lst, &gen);
                 for (m = 0; m < nm; m++) memcpy(ob[img + m * 4], pl[m] >= 0 ? d + pl[m] * 4 : r13[-1 - pl[m]], 64);
@@ -5243,7 +5409,12 @@ typedef struct {
     u32 micro[MICRO_N][2];
     struct { const u32 *w; u32 at, n, h; } mpg[MPG_SLOTS];
 } VuKeep;
+#ifdef KH1_N3DS /* (lazy.h) */
+static void *vk_lz;
+#define vk (*(VuKeep (*)[5])kh1_lazy(&vk_lz, sizeof(VuKeep[5])))
+#else
 static VuKeep vk[5]; /* (slot 2: gumskip's check mode, gs_dry; 3 and 4: vifmodel=2's) */
+#endif
 #define VK_REGS(X) X(q_reg) X(q_next) X(q_ready) X(q_busy) X(p_reg) X(p_next) X(p_ready) X(p_busy) X(i_reg) X(r_reg) \
     X(mac_now) X(clip_now) X(clip_last) X(stat_now) X(stat_sticky) X(cyc) X(fq_head) X(fq_n) X(mask) X(mode) X(cl) X(wl) \
     X(base) X(ofst) X(tops) X(top) X(itops) X(itop) X(dbf) X(tpc) X(cur) X(cur_imm) X(cur_num) X(need) X(got) \

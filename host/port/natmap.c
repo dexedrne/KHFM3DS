@@ -177,7 +177,11 @@ static int nm_mscnt(int mesh_b, KH1NatMapCell *o) {
 
 /* (natfar) the block's DIRECTs and batches in their order, as kh1_natmap_cell reads them in far mode: p the DIRECT's data
  * and n its qwords, or p 0 and n the batch's index */
+#ifdef KH1_N3DS
+#define NF_ITEMS 8u /* (NATMAP=0 there) */
+#else
 #define NF_ITEMS 1024u
+#endif
 static struct { const u32 *p; u32 n; } nf_tmp[NF_ITEMS];
 static u32 nf_ntmp;
 int kh1_natmap_cell(const u32 *data, u32 qwc, int mesh_b, KH1NatMapCell *o) {
@@ -346,7 +350,11 @@ KH1NatMapStats kh1_natmap_stats;
 #define SH_IDX (3u * 262144u)
 #define SH_MATS 4096u
 #define SH_RUNS 65536u
+#ifdef KH1_N3DS
+#define SH_CELLS 8u /* (NATMAP=0 there) */
+#else
 #define SH_CELLS 8192u
+#endif
 #define DIR_MAX 4096u   /* distinct DIRECT packets a room's mesh A cells have */
 #define DIR_QW 65536u   /* their qwords, kept for the room's lifetime (handed to the GS worker by reference) */
 static u32 (*sh_dbuf)[4], sh_dnq, sh_ndir, sh_doff[DIR_MAX], sh_dn[DIR_MAX];
@@ -383,6 +391,11 @@ u32 kh1_natmap_reserve(u32 arena_bytes) {
  * appended between two gpu_reset): id | epoch << 16, 0 when the table or its arena is full.  vu1.c writes it into the
  * payload's header (kh1_vu1_map_rid), and the GPU thread's natjc finds the run's kept list by it */
 extern int kh1_cmd_natjcrid __attribute__((weak));
+#ifdef KH1_N3DS /* (the map's cells on the chip are off there, NATMAP=0, and gpu_cell and nf_cell return at once: 1.2 MB for its small heap) */
+#define NM_ROOM 1
+#else
+#define NM_ROOM 16384
+#endif
 #define RID_SLOTS 16384u
 #define RID_ARENA (1u << 18)
 static struct { u32 h, at, n, id; } *rid_tab;
@@ -544,6 +557,7 @@ static void gpu_reset(void) {
     sz = kh1_natvb_bytes / KH1_NATVB_PAGES;
     if (r && sz) /* (natjc: lists made over these pages are not the same memory any more) */
         for (p = sh_gpu_off / sz; p < KH1_NATVB_PAGES; p++) kh1_natvb_page_epoch[p]++;
+    if (r && sz) kh1_natvb_freed();
     if (r && kh1_natvb_ix_drop) kh1_natvb_ix_drop(sh_gpu_off, kh1_natmap_gpu.gpu_bytes); /* (#505) */
 }
 /* a built cell's batches laid out in the reserve, as kh1_natvb0_learn lays an entry; 0 when it does not fit */
@@ -556,7 +570,7 @@ static u32 *sh_sw0, *sh_sw1, *sh_sclwl; /* (C4) each stub's batch words in its c
 static u32 *sh_sw2, *sh_sw3, *sh_sclwl2; /* (the words after the batch's DIRECT) */
 static u32 nm_gc_vbase = ~0u; /* (gpu_cell's caller: where the cell's vertices start in the room) */
 static int gpu_cell(const KH1NatMapCell *c, const f32 *sc, u32 f, u32 *stub0, u32 *nstub, int p23) {
-    static KH1GpuVert tv[16384];
+    static KH1GpuVert tv[NM_ROOM];
     u32 b, j, need = 0;
     if (!kh1_natmap_gpu.gpu_bytes || !sh_stub) return 0;
     for (b = 0; b < c->nb; b++) /* (every batch's DIRECT kept: a batch drawn before any would use what the GS held) */
@@ -572,7 +586,7 @@ static int gpu_cell(const KH1NatMapCell *c, const f32 *sc, u32 f, u32 *stub0, u3
         const KH1NatMapBatch *bt = &c->batch[b];
         u32 off = sh_gpu_off + kh1_natmap_gpu.gpu_used, nc = bt->nt[0] * 3, nd = bt->nt[1] * 3, gl;
         KH1GpuVert *gv = (KH1GpuVert *)(void *)(kh1_natvb_mem + off);
-        static u16 ix[3 * 16384];
+        static u16 ix[3 * NM_ROOM];
         u32 (*st)[4] = sh_stub[sh_nstub];
         gl = (bt->nv * 32 + (nc + nd) * 2 + 31) & ~31u;
         for (j = 0; j < bt->nv; j++) { /* put0's form: the map vertex with P0's F; P2 / P3 (M4): the map form itself */
@@ -2450,7 +2464,7 @@ static struct { const u32 *p; u32 n; } nf_item[NF_BLOCKS][NF_ITEMS];
 #define NF_VERTS 32768u
 #define NF_BATCHES 1024u /* (sh_cell's bcap) */
 static f32 (*nf_xyz)[3];
-static KH1GpuVert nf_tv[16384];
+static KH1GpuVert nf_tv[NM_ROOM];
 static u32 nf_nvert, nf_bv[NF_BLOCKS][NF_BATCHES];
 #pragma weak kh1_vu1_map23_far_ok_xyz /* (vu1.c's; natmap_test has none: the box alone) */
 int kh1_vu1_map23_far_ok_xyz(const f32 *box, const f32 *xyz, u32 n);
@@ -2478,7 +2492,7 @@ KH1NatFarClipStats kh1_natfar_clip_stats;
  * (P2): each batch's vertices copied to natfarclip's pool */
 static int nf_gpu(const KH1NatMapCell *c, const f32 *sc, u32 f, u32 *stub0, int p23, u32 *bv) {
     KH1GpuVert *tv = nf_tv;
-    static u16 ix[3 * 16384];
+    static u16 ix[3 * NM_ROOM];
     u32 b, j, need = 0;
     if (!kh1_natmap_gpu.gpu_bytes || !sh_stub) return 0;
     for (b = 0; b < c->nb; b++) need += (c->batch[b].nv * 32 + (c->batch[b].nt[0] + c->batch[b].nt[1]) * 6 + 31) & ~31u;

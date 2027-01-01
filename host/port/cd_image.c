@@ -21,6 +21,7 @@
 void kh1_lang_detect(void);
 
 static VpkDisc disc;
+static VpkDisc *now = &disc; /* the one read from: another file on the same image once a read of the first stood still (kh1_cd_image_again) */
 extern int kh1_cd_bulk;
 static char disc_path[256];
 
@@ -53,8 +54,8 @@ u32 kh1_cd_us, kh1_cd_io_calls, kh1_cd_bulk_reads, kh1_cd_bulk_failed, kh1_cd_ch
 #include <psp2/kernel/threadmgr.h>
 static u32 cd_now(void) { return (u32)sceKernelGetProcessTimeWide(); }
 static int cd_pread(void *to, long long at, u32 bytes) {
-    if (sceIoLseek(disc.fd, at, SCE_SEEK_SET) != at) return 0;
-    return sceIoRead(disc.fd, to, bytes) == (int)bytes;
+    if (sceIoLseek(now->fd, at, SCE_SEEK_SET) != at) return 0;
+    return sceIoRead(now->fd, to, bytes) == (int)bytes;
 }
 #else
 #include <stdio.h>
@@ -66,7 +67,7 @@ int fseeko64(FILE *f, long long at, int whence);
 #define CD_SEEK(f, at) fseeko(f, (off_t)(at), SEEK_SET)
 #endif
 static int cd_pread(void *to, long long at, u32 bytes) {
-    FILE *f = (FILE *)disc.fp;
+    FILE *f = (FILE *)now->fp;
     if (CD_SEEK(f, at) != 0) return 0;
     return fread(to, 1, bytes, f) == bytes;
 }
@@ -104,7 +105,7 @@ static int cd_check(u32 lsn, u32 n, u8 *buf) {
     if (!one && !(one = (u8 *)malloc(CD_RAW_CHUNK * 2048))) return 1;
     for (i = 0; i < n; i += k) {
         k = n - i < CD_RAW_CHUNK ? n - i : CD_RAW_CHUNK;
-        if (vpk_disc_read(&disc, (int)(lsn + i), (int)k, one) != 0) return 1; /* (the bulk read's range was inside the image) */
+        if (vpk_disc_read(now, (int)(lsn + i), (int)k, one) != 0) return 1; /* (the bulk read's range was inside the image) */
         if (memcmp(one, buf + (size_t)i * 2048, (size_t)k * 2048) != 0) {
             same = 0;
             memcpy(buf + (size_t)i * 2048, one, (size_t)k * 2048);
@@ -125,6 +126,11 @@ static void cd_lock(void) {
 static void cd_unlock(void) {
     if (cd_lock_id >= 0) sceKernelUnlockMutex(cd_lock_id, 1);
 }
+#elif defined(KH1_N3DS)
+#include <stdbool.h>
+void kh1_n3ds_cd_lock(bool take); /* host/n3ds/disc.c */
+static void cd_lock(void) { kh1_n3ds_cd_lock(true); }
+static void cd_unlock(void) { kh1_n3ds_cd_lock(false); }
 #else
 static void cd_lock(void) {}
 static void cd_unlock(void) {}
@@ -135,6 +141,9 @@ static int cd_image_read(u32 lsn, u32 n, void *buf);
 int kh1_cd_image_read(u32 lsn, u32 n, void *buf) {
     int ok;
     cd_lock();
+#ifdef KH1_N3DS
+    { extern unsigned long kh1_host_frame(void); extern void kh1_n3ds_card_hang(const char *name, unsigned long frame); kh1_n3ds_card_hang("KH1_N3DS_CDHANG", kh1_host_frame()); }
+#endif
     ok = cd_image_read(lsn, n, buf);
     cd_unlock();
     return ok;
@@ -142,7 +151,7 @@ int kh1_cd_image_read(u32 lsn, u32 n, void *buf) {
 static int cd_image_read(u32 lsn, u32 n, void *buf) {
     u32 t0 = cd_now();
     int ok = -1;
-    if (kh1_cd_bulk && n > 1 && vpk_disc_is_open(&disc) && !disc.windows) {
+    if (kh1_cd_bulk && n > 1 && vpk_disc_is_open(now) && !now->windows) {
         ok = cd_read_bulk(lsn, n, buf);
         if (ok == 0) { /* the file system refused the one read: the kit's way, and say so in the disc line */
             kh1_cd_bulk_failed++;
@@ -151,7 +160,7 @@ static int cd_image_read(u32 lsn, u32 n, void *buf) {
     }
     if (ok < 0) {
         kh1_cd_io_calls += n;
-        ok = vpk_disc_read(&disc, (int)lsn, (int)n, buf) == 0;
+        ok = vpk_disc_read(now, (int)lsn, (int)n, buf) == 0;
     } else {
         kh1_cd_bulk_reads++;
         if (kh1_cd_bulk == 2) {
@@ -167,10 +176,28 @@ static int cd_image_read(u32 lsn, u32 n, void *buf) {
 int kh1_cd_image_search(const char *name, u32 *lsn, u32 *size) {
     int ok;
     cd_lock();
-    ok = vpk_disc_find(&disc, name, lsn, size) == 0;
+    ok = vpk_disc_find(now, name, lsn, size) == 0;
     cd_unlock();
     return ok;
 }
+
+#ifdef KH1_N3DS
+/* A read of the image's file never came back (host/n3ds/disc.c): the next ones go through a file of their own; the first is left as it is, a thread is in it */
+int kh1_cd_image_again(void) {
+    static VpkDisc other[3];
+    static unsigned n;
+    VpkDisc *d = &other[n];
+    int ok;
+    if (n == 3) return 0;
+    n++;
+    cd_lock();
+    ok = vpk_disc_open(d, disc_path, &disc.l, 0) == 0;
+    if (ok) now = d;
+    cd_unlock();
+    printf("kh1-n3ds: the disc image opened again: %s\n", ok ? "yes" : "NO");
+    return ok;
+}
+#endif
 
 /* A second reader of the same image for another thread (the movie player, host/vita/movie.c, which streams
  * a movie while the game may read): its own file handle, read through vita-port-kit's two 32-sector
@@ -188,6 +215,19 @@ void *kh1_cd_image_reader_open(void) {
 }
 
 int kh1_cd_image_reader_read(void *r, u32 lsn, u32 n, void *buf) {
+#ifdef KH1_N3DS /* how long the card may take: a film's sound is read 1.4 s ahead at most */
+    extern unsigned kh1_n3ds_us(void);
+    static unsigned said;
+    const unsigned t0 = kh1_n3ds_us();
+    int ok;
+    extern void kh1_n3ds_card(int who); /* (6: a film) */
+    kh1_n3ds_card(6);
+    ok = vpk_disc_read((VpkDisc *)r, (int)lsn, (int)n, buf) == 0;
+    kh1_n3ds_card(0);
+    const unsigned ms = (kh1_n3ds_us() - t0) / 1000;
+    if (ms > 250 && said++ < 60) printf("kh1-n3ds: the card took %u ms to give %u sectors of a film\n", ms, (unsigned)n);
+    return ok;
+#endif
     return vpk_disc_read((VpkDisc *)r, (int)lsn, (int)n, buf) == 0;
 }
 

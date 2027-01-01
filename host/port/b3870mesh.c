@@ -409,6 +409,9 @@ static void why_host_line(void) {
     static int reg;
     unsigned long f;
     if ((!kh1_b3870_host && kh1_b3870_why_t <= 0) || !kh1_host_frame) return;
+#ifdef KH1_N3DS /* (a test's: on the console's card every line has its price, host/n3ds/main.c report) */
+    { extern const char *kh1_vita_pad_script; if (!kh1_vita_pad_script) return; }
+#endif
     if (!reg) reg = 1, atexit(why_host_exit), last = kh1_host_frame() / 300;
     f = kh1_host_frame() / 300;
     if (f != last) {
@@ -1214,6 +1217,9 @@ static const KH1B3870GpuMesh *gpu_begin(u32 s2, u32 prm) {
             __builtin_memcpy(kh1_natvb_ixm + off + vb, pos ? (const u8 *)pos_ix() : kh1_natvb_mem + off + vb, m.nq * 12);
         if (&kh1_natvb_ix_put)
             kh1_natvb_ix_put(off + vb, pos ? (const void *)pos_ix() : (const void *)(kh1_natvb_mem + off + vb), m.nq * 12);
+#ifdef KH1_N3DS /* (its chip reads memory past the processor's cache) */
+        { extern void kh1_n3ds_flush(const void *p, u32 bytes); kh1_n3ds_flush(kh1_natvb_mem + off, vb + ib); }
+#endif
         g->model = s2, g->verts = vl, g->hash = h, g->gen = &kh1_natobj_res_gen ? kh1_natobj_res_gen : 0;
         g->nq = m.nq, g->ncmd = m.ncmd, g->voff = off, g->ioff = off + vb, g->room = room;
         kh1_b3870_tab_set(k, s2, vl);
@@ -1415,7 +1421,13 @@ int kh1_b3870_host;
 u32 kh1_b3870_host_n[4];
 unsigned long long kh1_b3870_host_ns;
 void (*kh1_b3870_host_hide)(int on);
+#ifdef KH1_N3DS /* (lazy.h) */
+#include "platform/lazy.h"
+static void *hm_v_lz;
+#define hm_v (*(KH1GpuVertPpp (*)[1024 * 4])kh1_lazy(&hm_v_lz, sizeof(KH1GpuVertPpp[1024 * 4])))
+#else
 static KH1GpuVertPpp hm_v[1024 * 4];
+#endif
 static u16 hm_ix[1024 * 6];
 static f32 hm_rows[16 * 4] __attribute__((aligned(16)));
 const KH1B3870GpuMesh *kh1_b3870_host_begin(u32 s2, u32 prm) {

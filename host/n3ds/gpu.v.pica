@@ -1,0 +1,98 @@
+; The one vertex shader (gpu.c).  A vertex is the port's own 32 bytes (include/platform/vertex.h KH1GpuVert):
+;   v0 position, v1 S T Q, v2 colour bytes, v3 (fog F, matrix index with flags, -, -)
+.fvec sx, sy          ; clip x and y of the target from the GS's (the top screen lies on its side)
+.fvec uvm             ; the texture's scale (xy) and offset (zw)
+.fvec quse            ; (1, 0) a textured draw: Q is the vertex's; (0, 1) a plain one: 1.  z, w: a vertex's own colour and fog count
+                      ; z times (1, or 0: the draw's own, dcol and w)
+.fvec mats[84]        ; 21 matrices, 4 rows each
+.fvec dcol            ; the draw's own colour, 0 .. 255 (natdraw.c kh1_natvb_bydraw)
+
+.constf k0(0.0, 1.0, 128.0, 0.003921568627)
+.constf k1(4.0, 0.5, 0.00390625, 0.001953125)
+.constf k2(64.0, 0.00001, 0.000980392, 0.000001)
+.constf k3(1000000000.0, -1000000000.0, 8192.0, -8192.0)
+
+.out opos position
+.out ocol color
+.out otc0 texcoord0
+.out otc1 texcoord1
+
+.alias ipos v0
+.alias itc  v1
+.alias icol v2
+.alias iex  v3
+
+.proc main
+	mov r0, ipos
+	mov r0.w, k0.y
+	; the matrix index: bit 7 says "leave z for the clipper", bit 6 "z at the front"
+	mov r1.x, iex.y
+	sge r1.y, r1.x, k0.z
+	mul r1.z, k0.z, r1.y
+	add r1.x, r1.x, -r1.z
+	sge r1.w, r1.x, k2.x
+	mul r1.z, k2.x, r1.w
+	add r1.x, r1.x, -r1.z
+	mul r1.x, k1.x, r1.x
+	mova a0.x, r1.x
+	dp4 r2.x, mats[a0.x], r0
+	dp4 r2.y, mats[a0.x+1], r0
+	dp4 r2.z, mats[a0.x+2], r0
+	dp4 r2.w, mats[a0.x+3], r0
+	; z held to 0 .. w without the flag, as the GS holds it
+	max r3.x, k0.x, r2.z
+	min r3.x, r2.w, r3.x
+	add r3.y, r2.z, -r3.x
+	mad r2.z, r1.y, r3.y, r3.x
+	add r3.y, r2.w, -r2.z
+	mad r2.z, r1.w, r3.y, r2.z
+	; over Q: the GPU's own divide by w then gives the GS's S / Q at every pixel
+	; a plain draw's Q is whatever was there (1.4e-45 in the game's own clear): 1 over it is past the chip's numbers, and
+	; the real chip then stops for good (the emulator does not)
+	mul r4.z, quse.x, itc.z
+	add r4.z, quse.y, r4.z
+	; limits on all that leaves here: a number that is none, or past the chip's own (float24), stops it for good.  max and min give
+	; their second operand when the first is no number, and only a register can be second
+	mov r8, k3
+	mov r9, k2
+	max r4.z, r4.z, r9.y
+	min r4.z, r4.z, r8.x
+	rcp r4.x, r4.z
+	mul r2, r4.xxxx, r2
+	max r2, r2, r8.yyyy
+	min r2, r2, r8.xxxx
+	; a w of nothing (a matrix scaled to 0) would be divided by: a millionth
+	sge r3.x, r2.w, k0.x
+	sge r3.y, -r2.w, k0.x
+	mul r3.x, r3.x, r3.y
+	mul r3.x, k2.w, r3.x
+	add r2.w, r2.w, r3.x
+	dp4 opos.x, sx, r2
+	dp4 opos.y, sy, r2
+	mov opos.z, -r2.z
+	mov opos.w, r2.w
+	; a quarter of a step up: the chip cuts to 8 bits where the emulator rounds, and the GS's solid, 0x80, came out as 0x7F: under the
+	; limit of every draw tested against it (the pedestals, the boxes)
+	mul r8, quse.zzzz, icol
+	add r8, dcol, r8
+	mul r8, k0.wwww, r8
+	add ocol, k2.zzzz, r8
+	; an output is written whole (as every example of the SDK's does): the real chip may stop for good on parts left out
+	mov r7, k0.xxxx
+	mul r5.xy, r4.xxxx, itc.xyyy
+	mul r5.xy, uvm.xyyy, r5.xyyy
+	add r5.xy, uvm.zwww, r5.xyyy
+	mov r8, k3
+	max r5.xy, r5.xyyy, r8.wwww
+	min r7.xy, r5.xyyy, r8.zzzz
+	mov otc0, r7
+	; the fog's F as a coordinate into a ramp of 256 texels
+	mov r7, k1.yyyy
+	mov r6, iex
+	mul r6.x, quse.z, r6.x
+	add r6.x, quse.w, r6.x
+	mul r6.x, k1.z, r6.x
+	add r7.x, k1.w, r6.x
+	mov otc1, r7
+	end
+.end

@@ -17,6 +17,7 @@
  * the recorder's own, include/platform/palcache.h), and each textured kick whose binding may have moved looks
  * its TEX0 up in a texture cache of its own (include/platform/texcache.h): a decode is a TEXTURE command; the
  * report adds a `transfers:` line.  Not part of the PS2 build. */
+#include "platform/lazy.h"
 #include "common.h"
 #include "gsregs.h"
 #include "gsmem.h"
@@ -155,6 +156,15 @@ u32 kh1_pipes_tex_same; /* the lookups that found the last one's texture (the wa
 int kh1_pipes_texcheck;
 u32 kh1_pipes_tc_n, kh1_pipes_tc_bad, kh1_pipes_tc_texels;
 static const u32 *lt_tex;
+#ifdef KH1_N3DS /* a decode is taken at once in its compact form (host/n3ds/render.c): the word a texel is given back, the entry stays */
+void kh1_n3ds_take(s32 slot, u32 lo, u32 hi, const u32 *texels);
+void kh1_texcache_give(KH1TexCache *c, s32 slot);
+static void n3ds_take(s32 slot, u32 lo, u32 hi) {
+    kh1_n3ds_take(slot, lo, hi, tex->slot[slot].tex);
+    kh1_texcache_give(tex, slot);
+    lt_tex = 0;
+}
+#endif
 static void tex_read(u32 lo, u32 hi, u32 *out, void *ctx);
 static void tex_check(u32 lo, u32 hi, const u32 *t) {
     static u32 *buf;
@@ -288,8 +298,11 @@ static void r_atf_pal(const u32 *a, const u32 *d, u32 n) {
     if (a[3]) kh1_cmd_atf_pal((s32)a[2], n * 16, n == 1 || n == 16 ? d : 0);
 }
 
+extern int kh1_cmd_clut_map;
 static void r_clut(const u32 *a, const u32 *d, u32 n) {
-    kh1_cmd_clut(rec, a[0], a[1], (s32)a[2], (int)a[3]);
+    kh1_cmd_clut_map = (int)(a[3] >> 1); /* (2026-12-30: a map material's, on_clut_do) */
+    kh1_cmd_clut(rec, a[0], a[1], (s32)a[2], (int)(a[3] & 1));
+    kh1_cmd_clut_map = 0;
     r_atf_pal(a, d, n);
 }
 
@@ -1624,6 +1637,7 @@ static void on_clut_lk(u32 lo, u32 hi) {
     else k[LKC_GS]++;
     k[LKC_PEEK] += kh1_pipes_cpk_n[0] != p0;
 }
+static int kh1_pipes_mapclut, kh1_pipes_onemats; /* 2026-12-30: KH1_N3DS_MAPCLUT, KH1_N3DS_ONEMATS (recorder() reads them; 0 as before) */
 static void on_clut_do(u32 lo, u32 hi) {
     const KH1GsState *s = kh1_gs_state();
     u32 t0, n, a[4], id, *co = kh1_pipes_clop[cl_opk()], tw;
@@ -1820,6 +1834,7 @@ static void on_clut_do(u32 lo, u32 hi) {
             nat_flush(); /* a joined native op first (2026-10-31) */
             if (cl_valid && kh1_recq_puts == cl_after) co[6]++;
             if (tw) co[7] += (kh1_vu1_clock() - t0) * tw;
+            if (ra_on && kh1_pipes_mapclut) a[3] |= 2; /* (cmdbuf.c kh1_cmd_clut_map) */
             kh1_recq_put(r_clut, a, 4, atf_buf, fill ? atf_pal_data(slot) : 0);
             cl_after = kh1_recq_puts;
             cl_valid = 1;
@@ -2248,6 +2263,9 @@ static void tex_lookup_do(u32 lo, u32 hi) {
         nat_flush(); /* a joined native op first (2026-10-31) */
         nml_mark(3);
         kh1_recq_put(r_texture, a, 5, atf_buf, decoded ? atf_tex_data(slot) : 0);
+#ifdef KH1_N3DS
+        if (decoded && slot >= 0) n3ds_take(slot, lo, hi);
+#endif
         nml_mark(4);
         if (st_on == 2 && !target && st_take(lo, hi, stamp, slot) && slot >= 0)
             tex->own[slot] = tex->own_prev; /* #432 (srctex=2: the check's op); #511: not an entry the worker would hold */
@@ -2485,14 +2503,27 @@ static KH1CmdRec *recorder(void) {
          * (the Vita's heap after lang.c freed the disc's ELF) had it free that memory's old words */
         rec = (KH1CmdRec *)calloc(1, sizeof *rec);
         kh1_cmd_mark = nt_mark;
+#ifdef KH1_N3DS
+        kh1_pipes_mapclut = !getenv("KH1_N3DS_MAPCLUT") || atoi(getenv("KH1_N3DS_MAPCLUT"));
+        kh1_pipes_onemats = !getenv("KH1_N3DS_ONEMATS") || atoi(getenv("KH1_N3DS_ONEMATS"));
+#endif
         gc_on = kh1_pipes_gsconv != 0; /* 2026-11-16 (gsconv, below): fixed for the run */
+#ifdef KH1_N3DS /* the vertices where the 3DS's graphics chip reads them (host/n3ds/render.c) */
+        extern void *kh1_n3ds_ring(u32 bytes);
+        kh1_cmd_init(rec, kh1_n3ds_ring(KH1_RING_FRAMES * KH1_RING_VERTEX_BYTES), KH1_RING_VERTEX_BYTES,
+#else
         kh1_cmd_init(rec, malloc(KH1_RING_FRAMES * KH1_RING_VERTEX_BYTES), KH1_RING_VERTEX_BYTES,
+#endif
                      malloc(KH1_RING_FRAMES * KH1_RING_UNIFORM_BYTES), KH1_RING_UNIFORM_BYTES);
         pal = (KH1PalCache *)calloc(1, sizeof *pal);
         kh1_palcache_init(pal);
         so_init(); /* #424 (srcop) */
+#ifdef KH1_N3DS /* (563 KiB for a count that is off there) */
+        extern int kh1_pipes_gxm_count;
+        if (kh1_pipes_gxm_count)
+#endif
         gxm = (KH1GxmRec *)calloc(1, sizeof *gxm);
-        kh1_gxm_clear(gxm);
+        if (gxm) kh1_gxm_clear(gxm);
         tex = (KH1TexCache *)calloc(1, sizeof *tex);
         tex_ok = kh1_texcache_init(tex) == 0;
         tex->raw = kh1_gsmem_tex_raw; /* session 142: a stamp miss on the same pages' words reads no texel */
@@ -2558,6 +2589,28 @@ static u32 last_gen, last_prim;
 /* session 125: the primitive's vertex signature for batch.h's column groups (FNV-1a over the type and the
  * queued vertices; never 0).  Session 143: a word a step, not a byte (KH1GsVert is all u32; the A9 paid
  * a multiply a byte, ~7% of the GS worker); only equal signatures matter, so any good hash does */
+#ifdef KH1_N3DS /* made of each vertex's own hash, so a strip's triangles, which share two of three, hash each vertex once (pn_strip) */
+static inline u32 vert_sig(const KH1GsVert *v) {
+    const u32 *q = (const u32 *)v;
+    u32 h = 2166136261u, i;
+    for (i = 0; i < sizeof *v / 4; i++) {
+        h = (h ^ q[i]) * 16777619u;
+        h ^= h >> 15;
+    }
+    return h;
+}
+#define SIG_START(prim) ((2166136261u ^ ((prim) & 7)) * 16777619u)
+static inline u32 sig_add(u32 h, u32 vh) { h = (h ^ vh) * 16777619u; return h ^ h >> 15; }
+/* 2026-12-31: a primitive under a scissor over its target's whole width (gc_state): it can neither repeat a column before it nor be repeated by one after it
+ * (batch.c: a column starts where the one before it ended, and LAST_COLUMN), and only those compare signatures.  0: none */
+static int sig_off;
+static u32 prim_sig(u32 prim, const KH1GsVert *v, u32 n) {
+    u32 h = SIG_START(prim), i;
+    if (sig_off) return 0;
+    for (i = 0; i < n; i++) h = sig_add(h, vert_sig(&v[i]));
+    return h | 1;
+}
+#else
 static u32 prim_sig(u32 prim, const KH1GsVert *v, u32 n) {
     const u32 *q = (const u32 *)v;
     u32 h = 2166136261u ^ (prim & 7), i;
@@ -2568,6 +2621,7 @@ static u32 prim_sig(u32 prim, const KH1GsVert *v, u32 n) {
     }
     return h | 1;
 }
+#endif
 
 /* wide screen: the view's margin in canvas sixteenths (kh1_view_side16), set with the HUD's anchors (plat_null.c
  * kh1_null_hud_wide); 0 keeps the PS2's 512-wide targets */
@@ -2724,12 +2778,15 @@ static void r_state_c(const u32 *a, const u32 *d, u32 nqw) {
 #define BULK_V 504
 static KH1GpuVert bulk_v[BULK_V];
 static u32 bulk_n, bulk_per, bulk_cnt;
+/* 2026-12-30: where they are gathered and how many fit: the vertex ring itself when it has the room for a whole gathering
+ * (kh1_cmd_prims_at: nothing else takes from the ring between a gathering's first vertex and its put), else bulk_v */
+static KH1GpuVert *bulk_at = bulk_v;
 static void bulk_flush(void) {
     u32 i;
-    if (bulk_cnt && !kh1_cmd_prims_put(rec, &last_d, bulk_v, bulk_per, bulk_cnt))
+    if (bulk_cnt && !kh1_cmd_prims_put(rec, &last_d, bulk_at == bulk_v ? bulk_v : 0, bulk_per, bulk_cnt))
         for (i = 0; i < bulk_cnt; i++) /* (the ring is full: one at a time, as before; the batcher reads no signature
                                         * in this state, so any nonzero one) */
-            kh1_cmd_prim(rec, &last_d, &last_p, bulk_v + i * bulk_per, bulk_per, 1);
+            kh1_cmd_prim(rec, &last_d, &last_p, bulk_at + i * bulk_per, bulk_per, 1);
     bulk_n = bulk_cnt = 0;
 }
 /* room for one more primitive of nper vertices (flushing when full), or 0 */
@@ -2737,8 +2794,15 @@ static KH1GpuVert *bulk_slot(u32 nper) {
     KH1GpuVert *o;
     if (bulk_cnt && bulk_per != nper) bulk_flush();
     if (bulk_n + nper > BULK_V) bulk_flush();
+#ifdef KH1_N3DS
+    if (!bulk_cnt) {
+        u32 room;
+        bulk_at = kh1_cmd_prims_at(rec, &room);
+        if (!bulk_at || room < BULK_V) bulk_at = bulk_v;
+    }
+#endif
     bulk_per = nper;
-    o = bulk_v + bulk_n;
+    o = bulk_at + bulk_n;
     bulk_n += nper;
     bulk_cnt++;
     return o;
@@ -2974,6 +3038,9 @@ static void gc_state(const u32 *w) {
     memset(b, 0, sizeof b);
     memcpy(b, w, STATE_QW * 16);
     state_derive(w, &gc_d, &gc_p);
+#ifdef KH1_N3DS
+    sig_off = gc_p.wide != 2 && gc_p.sx0 <= 0 && gc_p.sx1 >= (s32)gc_p.w;
+#endif
     memcpy(b + STATE_QW * 4, &gc_d, sizeof gc_d);
     memcpy((u8 *)(b + STATE_QW * 4) + sizeof gc_d, &gc_p, sizeof gc_p);
     kh1_recq_put(r_state_c, 0, 0, b, STATE_QW + GC_DP_QW);
@@ -3460,6 +3527,9 @@ put:
     if (decoded) mark_tex(slot), kh1_pipes_ot_tex_built++;
     nat_flush();
     kh1_recq_put(r_texture, a, 5, atf_buf, decoded ? atf_tex_data(slot) : 0);
+#ifdef KH1_N3DS
+    if (decoded) n3ds_take(slot, lo, hi);
+#endif
     if (ps != a_pslot || fill) { /* (the palette the recorder has bound is this one otherwise) */
         a[2] = (u32)ps;
         a[3] = (u32)fill;
@@ -4056,10 +4126,18 @@ static u32 pq_strip(u32 prim, const u32 *q, u32 n, u32 nq, u32 *d, s32 *s) {
     o[1] = o[2] = o[3] = 0;
     sig = o + 4;
     w = (KH1GpuVert *)(o + 4 + sq * 4);
+#ifdef KH1_N3DS
+    u32 vh[KH1_GS_STRIP_MAX];
+    if (!sig_off) for (t = 0; t < nn; t++) vh[t] = vert_sig(&v[t]);
+#endif
     for (t = 2; t < nn; t++) { /* the triangles (pc_strip_chunk's) */
         if (!(m[t >> 5] >> (t & 31) & 1)) continue;
         pc_tri(&k, prim, &gv[t - 2], &gv[t - 1], &gv[t], w);
+#ifdef KH1_N3DS
+        *sig++ = sig_off ? 0 : sig_add(sig_add(sig_add(SIG_START(prim), vh[t - 2]), vh[t - 1]), vh[t]) | 1;
+#else
         *sig++ = prim_sig(prim, v + t - 2, 3);
+#endif
         w += 3;
     }
     for (j = nt; j < sq * 4; j++) o[4 + j] = 0;
@@ -4177,10 +4255,18 @@ static u32 pn_strip(u32 prim, const u32 *q, u32 n, u32 nq, u32 *d, s32 *s) {
     o[1] = o[2] = o[3] = 0;
     sig = o + 4;
     w = (KH1GpuVert *)(o + 4 + sq * 4);
+#ifdef KH1_N3DS
+    u32 vh[KH1_GS_STRIP_MAX];
+    if (!sig_off) for (t = 0; t < nn; t++) vh[t] = vert_sig(&v[t]);
+#endif
     for (t = 2; t < nn; t++) { /* the triangles (pc_strip_chunk's) */
         if (!(m[t >> 5] >> (t & 31) & 1)) continue;
         pc_tri(&k, prim, &gv[t - 2], &gv[t - 1], &gv[t], w);
+#ifdef KH1_N3DS
+        *sig++ = sig_off ? 0 : sig_add(sig_add(sig_add(SIG_START(prim), vh[t - 2]), vh[t - 1]), vh[t]) | 1;
+#else
         *sig++ = prim_sig(prim, v + t - 2, 3);
+#endif
         w += 3;
     }
     for (j = nt; j < sq * 4; j++) o[4 + j] = 0;
@@ -4318,6 +4404,159 @@ void kh1_pipes_ppp_end(void) {
     kh1_gs_strip1_hook = 0;
     kh1_gs_strip1_chk = 0;
 }
+#ifdef KH1_N3DS
+/* 2026-12-30 (dmawalk.c w_ppp, gsregs.c kh1_gs_np_run; KH1_N3DS_NPRUN; 1 the default, 0 off, 2 the check): the effects' sprite
+ * records in a row that write one state.  An effect's particles come as a record each (vu0r_native.c func_001b8198: one to
+ * three sprites, 300 and more a picture in Traverse Town), and most write what the record before wrote: the same registers,
+ * TEX0 and ALPHA.  Each went the whole way alone: the writes, the CLUT load's and the texture's memos, the draw record, GS
+ * memory's marks, a chunk of the run, then the recorder's copy of it.  Such a record changes nothing but the vertices, so
+ * after the first one the others are only read: every word but the vertices' compared with the first one's, and the
+ * sprites' six GPU vertices written where the recorder would copy them (kh1_cmd_prims_at), in the open draw.
+ * A record: qword 0 its header (its qwords after it, the sender, its chain), 1 the native packet's tag, 2 its first qword
+ * (platform/pppnat.h), then its state qwords, its sprites (five qwords each) and the state qwords after them */
+typedef struct {
+    s32 ax, ay;                /* kh1_vertex_of's whole numbers: 8 - XYOFFSET + 16 times the target's margin */
+    u32 xs, zmax, lift;
+    f32 sc, zs, up, ztop;      /* scale / 16; Z's; kh1_vertex_lift's three steps */
+} NpK;
+/* 0: the margin is no whole sixteenth (never seen): the sums would round otherwise */
+static int np_k(const KH1VertCtx *vc, NpK *k) {
+    const KH1RenderPass *p = vc->pass;
+    const s32 mx = (s32)(p->ox * 16.0f), my = (s32)(p->oy * 16.0f);
+    PcK c;
+    if ((f32)mx != p->ox * 16.0f || (f32)my != p->oy * 16.0f || vc->fst) return 0;
+    pc_k(vc, &c);
+    k->ax = 8 - c.ofx + mx, k->ay = 8 - c.ofy + my;
+    k->xs = (u32)kh1_gs_xshift_of();
+    k->zmax = c.zmax, k->lift = c.lift;
+    k->sc = c.scale * 0.0625f, k->zs = c.zs, k->up = 3.0f * c.zs, k->ztop = c.ztop;
+    return 1;
+}
+/* a sprite's six vertices, ps_chunk's bytes, from its native qwords (e: TEX0 and ALPHA, then [S T Q RGBA] [X Y Z F] twice).
+ * (whole sixteenths times scale / 16 is (sixteenths / 16 + margin) times scale: one rounding either way.  The two triangles
+ * are flat, so kh1_vertex_lift adds its three Z steps alone) */
+static __inline__ void np_sprite(const NpK *k, const u32 *e, KH1GpuVert *g) {
+    const u32 *a = e + 4, *b = e + 12;
+    u32 zi = b[6] >> 4 & 0xFFFFFF;
+    KH1GpuVert p, q;
+    f32 z;
+    p.x = (f32)((s32)((a[4] + k->xs) & 0xFFFF) + k->ax) * k->sc;
+    p.y = (f32)((s32)(a[5] & 0xFFFF) + k->ay) * k->sc;
+    q.x = (f32)((s32)((b[4] + k->xs) & 0xFFFF) + k->ax) * k->sc;
+    q.y = (f32)((s32)(b[5] & 0xFFFF) + k->ay) * k->sc;
+    z = (f32)(zi > k->zmax ? k->zmax : zi) * k->zs;
+    if (k->lift) z = z + k->up > k->ztop ? k->ztop : z + k->up;
+    p.z = q.z = z;
+    memcpy(&p.s, a, 12); /* S, T, Q (the first vertex's Q is both's: RGBAQ is written once) */
+    memcpy(&q.s, b, 8);
+    q.q = p.q;
+    memcpy(p.rgba, a + 3, 4);
+    memcpy(q.rgba, a + 3, 4);
+    { const u32 f = b[7] >> 4 & 0xFF; memcpy(&p.f, &f, 4); memcpy(&q.f, &f, 4); }
+    g[0] = p;
+    g[5] = q;
+    { const f32 t = p.x, u = p.s; p.x = q.x, p.s = q.s; g[1] = p; g[4] = p; q.x = t, q.s = u; } /* (x1 y0), (x0 y1) */
+    g[2] = q;
+    g[3] = q;
+}
+/* the records from d on (n qwords) whose every word but their vertices is the record t's, whose sprites (all of one TEX0 and
+ * ALPHA) need no drawing off (ADC): their GPU vertices from o on, at most room.  Their qwords; *last the last one, *cnt their
+ * sprites, *recs how many */
+static __attribute__((noinline)) u32 np_loop(const NpK *k, const u32 *t, const u32 *d, u32 n, KH1GpuVert *o, u32 room, const u32 **last, u32 *cnt, u32 *recs) {
+    const u32 npre = t[11] & 0xFF, npost = t[11] >> 8 & 0xFF, *tp = t + 12 + npre * 4 + t[10] * 20;
+    const u32 s0 = tp[-20], s1 = tp[-19], s2 = tp[-18], s3 = tp[-17];
+    u32 left = n, i, j, c, m, ne = 12 + npre * 4;
+    *cnt = *recs = 0;
+    while (left) {
+        const u32 *e = d + ne;
+        KH1GpuVert *g = o;
+        c = d[0], m = d[10];
+        if (c >= left || d[1] != t[1] || d[4] != c - 1 || m - 1 >= 4096 || 3 + npre + m * 5 + npost != c + 1 || m * 6 > room) break;
+        for (i = 5; i < ne; i++) if (d[i] != t[i] && i != 10) goto out;
+        for (j = 0; j < m; j++, e += 20, g += 6) {
+            if (e[0] != s0 || e[1] != s1 || e[2] != s2 || e[3] != s3 || (e[11] | e[19]) & 0x8000) goto out;
+            np_sprite(k, e, g);
+        }
+        for (i = 0; i < npost * 4; i++) if (e[i] != tp[i]) goto out;
+        *last = d;
+        *cnt += m;
+        ++*recs;
+        o = g, room -= m * 6;
+        d += (c + 1) * 4, left -= c + 1;
+    }
+out:
+    return n - left;
+}
+/* on_clut(lo, hi) now, the last load once more: so_take would leave it out (its tests, nothing written) */
+static int clut_again(u32 lo, u32 hi) {
+    const KH1GsState *s = kh1_gs_state();
+    u32 k[6], ta = s->texa.lo, tb = s->texa.hi, how, cpsm = hi >> 19 & 15, cbp = hi >> 5 & 0x3FFF, b8 = (lo >> 20 & 7) == 3;
+    if (so_on != 1 || ra_on || !kh1_gsmem_pppskip || t1_in || cl_opk() != 2 || a_pslot != SO_SLOT || lo != so_blo || hi != so_bhi ||
+        pal->frame != so_bframe || !(how = so_how(lo, hi, &ta, &tb)) || !kh1_gsmem_clut_srckey(lo, hi, k))
+        return 0;
+    if (so_idx(how, ta, tb, k) != so_bkid || so_w[so_bkid].how != how || so_w[so_bkid].ta != ta || so_w[so_bkid].tb != tb ||
+        memcmp(so_w[so_bkid].k, k, sizeof so_w[so_bkid].k))
+        return 0;
+    if (cpsm == 1) cpsm = 0;
+    return !kh1_gsmem_drawn(cpsm, cbp, 1, 0, 0) && !kh1_gsmem_drawn(cpsm, cbp, 1, b8 ? 15 : 7, b8 ? 15 : 1);
+}
+u32 kh1_pipes_np_no[8];
+/* (KH1_N3DS_NPRUN=2: kh1_pipes_np_run only makes the vertices, here; then the record goes the whole way) */
+#define NP_CK 96u
+int kh1_pipes_np_dry;
+static KH1GpuVert *np_ck_v;
+/* step 0 what the recorder has bound and done, before; 1 after the record of cnt sprites went the whole way: 1 when they put a
+ * state, looked a texture up, bound a palette or made other vertices; moved: its registers moved and came back, so the run was put */
+int kh1_pipes_np_ck(int step, u32 cnt, int moved) {
+    static u32 was[16];
+    static KH1DrawRegs r;
+    const u32 now[16] = { kh1_pipes_sm_ops, kh1_pipes_tex_n, (u32)a_pslot, so_bkid, so_blo, so_bhi, so_bframe, so_seq, pal->use, (u32)rec->cur, rec->ncmd,
+                          (u32)oc_ok, last_scissor[0], last_scissor[1], tex_look, kh1_recq_puts };
+    u32 i;
+    if (!step) { memcpy(was, now, sizeof was); r = last_r; return 0; }
+    if (memcmp(was, now, 15 * sizeof was[0]) || memcmp(&r, &last_r, sizeof r)) return 1;
+    if (now[15] - was[15] > (moved || pg_cnt <= cnt ? 1u : 0u)) return 1;
+    if (pg_kind != 1 || pg_cnt < cnt) { kh1_pipes_np_no[5]++; return 0; } /* (the run was full between them) */
+    for (i = 0; i < cnt; i++)
+        if (memcmp(pg_buf + (pg_qw - (cnt - i) * (1 + 6 * GC_GQ) + 1) * 4, np_ck_v + i * 6, 6 * sizeof *np_ck_v)) return 1;
+    return 0;
+}
+/* the records after t (which just went the whole way, its last sprite in the open run) that only add their sprites: their
+ * qwords, *last, *cnt and *recs as np_loop's.  clut: their TEX0 loads the CLUT again.  0: the next one goes the whole way */
+u32 kh1_pipes_np_run(const u32 *t, const u32 *d, u32 n, int clut, const u32 **last, u32 *cnt, u32 *recs) {
+    const u32 prim = t[9] >> 16 & 0x7FF, *s = t + 12 + (t[11] & 0xFF) * 4;
+    KH1GpuVert *o;
+    u32 room, q;
+    NpK k;
+    if (kh1_recq_on || pg_kind != 1 || pg_rungr || pg_gr || pg_prim != prim || pg_n != 2 || tex_look || kh1_gsmem_ot || kh1_pipes_pppsprconv != 1 ||
+        kh1_pipes_pppgpu != 1 || pp_in) { kh1_pipes_np_no[0]++; return 0; }
+    if (clut && !clut_again(s[0], s[1])) { kh1_pipes_np_no[1]++; return 0; }
+    if (!np_k(&pg_vc, &k)) { kh1_pipes_np_no[2]++; return 0; }
+    if (kh1_pipes_np_dry) {
+        if (!np_ck_v && !(np_ck_v = (KH1GpuVert *)malloc(NP_CK * 6 * sizeof *np_ck_v))) return 0;
+        return np_loop(&k, t, d, n, np_ck_v, NP_CK * 6, last, cnt, recs);
+    }
+    pg_flush();
+    if (!kh1_cmd_prims_ok(rec, &last_d, &last_p) || !(o = kh1_cmd_prims_at(rec, &room))) { kh1_pipes_np_no[3]++; return 0; }
+    q = np_loop(&k, t, d, n, o, room, last, cnt, recs);
+    if (!q) { kh1_pipes_np_no[4]++; return 0; }
+    kh1_cmd_prims_put(rec, &last_d, 0, 6, *cnt);
+    kh1_pipes_gc_prims += *cnt;
+    kh1_pipes_ps_n += *cnt;
+    kh1_pipes_pg_prims += *cnt;
+    if (k.lift) kh1_vertex_lifted += 2 * *cnt;
+    if (clut) {
+        kh1_pipes_clop[2][0] += *cnt;
+        kh1_pipes_clop[2][1] += *cnt;
+        kh1_pipes_clut_n += *cnt;
+        kh1_pipes_cls_n[0][cls_clut(s[0], s[1])] += *cnt;
+        kh1_pipes_clut_skipped += *cnt;
+        kh1_pipes_so_n[1] += *cnt;
+    }
+    return q;
+}
+#endif
+
 /* #325 (dmawalk.c w_grec; config gifrec=): w_grec's start and end, 1 when the hooks are the runs' for it.  The same
  * conditions as pppgpu's (a recorder, gsconv, the hooks this file's own), not pppgpu's switch; no quad pass (pppquad is
  * PPP's packets'); check: gifrec=2 */
@@ -4367,7 +4606,12 @@ static u32 nat_moff; /* 2026-10-31: the open op's matrix index of the current ru
 static int nat_open;
 static int nat_cvb; /* 2026-11-06: the GPU thread's open op is a cached P13 run's (r_nat_dir; nat_hook's note) */
 static KH1GpuVert nat_v[KH1_NAT_VERTS];
+#ifdef KH1_N3DS /* (lazy.h) */
+static void *nat_vs_lz;
+#define nat_vs (*(KH1GpuVertSk (*)[KH1_NAT_VERTS])kh1_lazy(&nat_vs_lz, sizeof(KH1GpuVertSk[KH1_NAT_VERTS])))
+#else
 static KH1GpuVertSk nat_vs[KH1_NAT_VERTS]; /* 2026-11-01: P13's skinned draws' (natdraw.h KH1_NAT_SKIN) */
+#endif
 static f32 nat_m[KH1_NAT_MATS * 16];
 
 /* 2026-11-03 (the GPU thread ~86% busy in fights, its recording ~1.95 s a 2.17 s window, gpu parts ~0.6 s of it):
@@ -4764,6 +5008,34 @@ static void r_native_op(const u32 *a, const u32 *h, const u32 *mats, const NatSe
     if (p == KH1_NAT_MAP_PROG) kh1_pipes_mfr_us += dt;
     kh1_profile_flow_end(2,flow);
 }
+/* 2026-12-30 (KH1_N3DS_ONEMATS): the map form's matrices folded.  A chain's ops all have the rows it put once (gm_rows; cms_gen: nat_cms holds that
+ * generation), so while the rows, the pass and the depth's format are those of the op before, the folded ones are too: they stay in map_m, with a
+ * number for the recorder, which writes them into the picture's uniforms once (cmdbuf.c kh1_cmd_mats_gen) */
+static u32 cms_of(const u32 *mats);
+static struct { u32 cms, nmat, zf, w, h, gen; f32 scale, ox, oy; s32 xs, ofx, ofy; } map_k;
+static f32 map_m[KH1_NAT_MAP_MATS * 16];
+static u32 map_raw[KH1_NAT_MAP_MATS * 16]; /* what map_m was folded from: ops whose rows came with their own payload are known by them */
+u32 kh1_pipes_mapfolds;
+extern u32 kh1_cmd_mats_gen; /* (cmdbuf.c) */
+static const f32 *map_fold(const u32 *mats, u32 nmat, s32 xs) {
+    const u32 cms = cms_of(mats), zf = rec_r.zbuf_lo >> 24 & 15;
+    const KH1RenderPass *p = &last_p;
+    if (!nmat || nmat > KH1_NAT_MAP_MATS) {
+        kh1_nat_fold_map(p, rec_r.zbuf_lo, xs, mats, nmat, nat_m);
+        return nat_m;
+    }
+    if (map_k.nmat != nmat || ((!cms || map_k.cms != cms) && memcmp(map_raw, mats, nmat * 64)) || map_k.zf != zf || map_k.w != p->w || map_k.h != p->h || map_k.scale != p->scale || map_k.ox != p->ox ||
+        map_k.oy != p->oy || map_k.xs != xs || map_k.ofx != p->ofx || map_k.ofy != p->ofy) {
+        kh1_nat_fold_map(p, rec_r.zbuf_lo, xs, mats, nmat, map_m);
+        memcpy(map_raw, mats, nmat * 64);
+        map_k.cms = cms, map_k.nmat = nmat, map_k.zf = zf, map_k.w = p->w, map_k.h = p->h, map_k.scale = p->scale, map_k.ox = p->ox, map_k.oy = p->oy;
+        map_k.xs = xs, map_k.ofx = p->ofx, map_k.ofy = p->ofy;
+        if (!++map_k.gen) map_k.gen = 1;
+        kh1_pipes_mapfolds++;
+    }
+    kh1_cmd_mats_gen = map_k.gen;
+    return map_m;
+}
 /* one op: h its header (2 qwords, h[1] the records), mats its matrices, sg its records */
 static void r_native_op_in(const u32 *a, const u32 *h, const u32 *mats, const NatSeg *sg, u32 nsg) {
     u32 nrec, nmat, n, lost, s, w3;
@@ -4782,8 +5054,10 @@ static void r_native_op_in(const u32 *a, const u32 *h, const u32 *mats, const Na
          * read it (lput: one was listed since the last draw, so that draw sends it too) */
         u32 liftok = (rec_r.test_lo >> 16 & 1) && (rec_r.test_lo >> 17 & 3) == KH1_ZTST_GEQUAL && (rec_r.zbuf_hi & 1)
                          ? KH1_NAT_LIFTOK : 0, lput = kh1_nat_lift_put;
+        const f32 *jm = nat_m;
         if (h[4] & KH1_NAT_FOGV) kh1_pipes_nat_fogv[liftok != 0]++;
-        if (map || gum) kh1_nat_fold_map(&last_p, rec_r.zbuf_lo, (s32)a[0], mats, nmat, nat_m);
+        if (map && kh1_pipes_onemats && kh1_cmd_natjc && nsg <= 1024) jm = map_fold(mats, nmat, (s32)a[0]);
+        else if (map || gum) kh1_nat_fold_map(&last_p, rec_r.zbuf_lo, (s32)a[0], mats, nmat, nat_m);
         else kh1_nat_fold(&last_p, rec_r.zbuf_lo, (s32)a[0], mats, nmat, nat_m);
         if (liftok && h[4] & KH1_NAT_FOGV && !map && !gum && nmat && nmat < KH1_NAT_MATS &&
             (kh1_nat_lift_top || kh1_nat_lift_k != 0.0f)) {
@@ -4805,9 +5079,11 @@ static void r_native_op_in(const u32 *a, const u32 *h, const u32 *mats, const Na
             /* (natra-4: a map form payload's run id and last sequence number, header words 5 and 7: natmap.c / vu1.c) */
             kh1_cmd_jc_rid = map && nsg == 1 && jn[0] == nrec ? h[5] : 0;
             kh1_cmd_jc_rid_last = h[7];
-            ok = kh1_cmd_native_jc(rec, &last_d, &last_p, jp, jn, nsg, nat_m, map ? nmat : 1, kh1_pipes_nat_cull | KH1_NAT_LIN,
+            ok = kh1_cmd_native_jc(rec, &last_d, &last_p, jp, jn, nsg, jm, map ? nmat : 1, kh1_pipes_nat_cull | KH1_NAT_LIN,
                                    KH1_NAT_CULL_NONE | KH1_NAT_LIN, map ? 4 : 0, &dr, &tr);
             kh1_cmd_jc_rid = 0;
+            kh1_cmd_mats_gen = 0;
+            if (!ok && jm != nat_m) memcpy(nat_m, jm, nmat * 64); /* (the ways below read them there) */
             if (ok) {
                 nt_mark(2);
                 kh1_pipes_nat_draws += dr;
@@ -4901,6 +5177,12 @@ static void r_native_op_in(const u32 *a, const u32 *h, const u32 *mats, const Na
         else
             kh1_nat_fold(&last_p, rec_r.zbuf_lo, (s32)a[0], mats, nmat, nat_m);
         nt_mark(0);
+        { /* (natdraw.c kh1_natvb_bydraw: a rigid part's colour and fog, the header's) */
+            extern int kh1_natvb_bydraw;
+            u32 pg = h[0] & 0xFF;
+            kh1_cmd_byc = h[4];
+            kh1_cmd_byf = kh1_natvb_bydraw && (pg == 10 || pg == 11 || pg == 13 || pg == 15 || pg == 18) ? 0x100 | (h[5] & 0xFF) : 0;
+        }
         for (s = 0; s < nsg && !stop; s++) {
             const u32 *q = sg[s].p;
             for (i = 0; i < sg[s].nrec; i++, q += 8) {
@@ -4934,6 +5216,7 @@ static void r_native_op_in(const u32 *a, const u32 *h, const u32 *mats, const Na
             kh1_pipes_nat_draws++;
             kh1_pipes_nat_tris += ni / 3;
         }
+        kh1_cmd_byf = 0;
     } else if (!h[6]) { /* not every vertex ADC */
         u32 lin = (h[0] & 0xFF) == 11 || (h[0] & 0xFF) == 13 ? KH1_NAT_LIN : 0, i;
         for (n = s = 0; s < nsg; s++)
@@ -4978,13 +5261,15 @@ static u32 nat_cms[KH1_NAT_MATS * 16], nat_cmoff;
 /* 2026-11-22 (natmapop, dmawalk.c w_nmap): the map chain's rows the worker handed on once (r_map_rows), their
  * generation, and the generation nat_cms holds (0: other matrices).  A payload put with its rows by reference
  * (r_nat_dir's reference word 3) reads its matrices there; one of the generation nat_cms holds joins without the compare */
-static u32 gm_rows[KH1_NAT_MATS * 16], gm_gen, cms_gen;
+static u32 gm_rows[KH1_NAT_MATS * 16], gm_gen, cms_gen, cms_n; /* (cms_n: the matrices nat_cms took of that generation) */
 static void r_map_rows(const u32 *a, const u32 *d, u32 nqw) {
     u32 nq = a[0];
     if (!nq || nq > KH1_NAT_MATS * 4) return;
     for (; nqw >= nq; nqw -= nq, d += nq * 4) memcpy(gm_rows, d, nq * 16); /* (joined: the last one's) */
     if (!++gm_gen) gm_gen = 1;
 }
+/* the generation of the rows an op's matrices are (nat_cms holds that one's), 0 other matrices */
+static u32 cms_of(const u32 *mats) { return mats == nat_cms ? cms_gen : 0; }
 static void nat_rows(const u32 *rows, u32 nq) {
     u32 a = nq;
     recorder();
@@ -5156,12 +5441,15 @@ static void dir_op_open(const u32 *h, const u32 *mats, u32 nmat) {
     u32 prog = h[0] & 0xFF;
     memcpy(nat_op[0], h, 32);
     cms_at = 0;
-    if (kh1_pipes_rbcms && kh1_pipes_nat_inplace && (prog == KH1_NAT_LIT_PROG || prog == KH1_NAT_LITP_PROG) &&
-        mats != gm_rows) {
+    if (kh1_pipes_rbcms && kh1_pipes_nat_inplace && (prog == KH1_NAT_LIT_PROG || prog == KH1_NAT_LITP_PROG || prog == KH1_NAT_MAP_PROG) &&
+        mats != gm_rows) { /* (2026-12-31: the map form's too: it never stays open past its payload either) */
         cms_at = mats; /* (natrb-12: read in place) */
         kh1_pipes_rbcms_n[0]++;
     }
-    if (!cms_at || kh1_pipes_rbcms == 2) memcpy(nat_cms, mats, nmat * 64);
+    if ((!cms_at || kh1_pipes_rbcms == 2) && !(kh1_pipes_onemats && mats == gm_rows && cms_gen == gm_gen && nmat <= cms_n)) { /* (else there already) */
+        memcpy(nat_cms, mats, nmat * 64);
+        cms_n = nmat;
+    }
     cms_gen = mats == gm_rows ? gm_gen : 0;
     nat_crq = 2;
     nat_cnrec = 0;
@@ -5372,9 +5660,17 @@ u32 kh1_pipes_bj_chains, kh1_pipes_bj_packets, kh1_pipes_bj_draws, kh1_pipes_bj_
     kh1_pipes_bj_no[4], kh1_pipes_bj_resets, kh1_pipes_bj_checked, kh1_pipes_bj_bad;
 #define BJ_SLOTS 1024u /* (vu1.h KH1_VU1_BD_SLOTS) */
 #define BJ_PK 64u      /* (vu1.c BD_MAX) */
+#ifdef KH1_N3DS /* (its chip takes 16-bit indices: cmdbuf.c JC_IX, VB_JOIN_SPAN and VB_JOIN_MAX_I there) */
+#define BJ_WORDS (1u << 16) /* 256 KiB: the parts natobj does not take */
+#define BJ_SPAN (65536u - KH1_CMD_VB_ENTRY_V)
+#define BJ_MAX_I (1u << 15)
+typedef u16 BjIx;
+#else
 #define BJ_WORDS (1u << 20) /* the arena: 4 MiB of entries (their packets, parts and indices) */
 #define BJ_SPAN (65536u - 1024u) /* (cmdbuf.c VB_JOIN_SPAN) */
 #define BJ_MAX_I (1u << 20)      /* (cmdbuf.c VB_JOIN_MAX_I) */
+typedef u32 BjIx;
+#endif
 typedef struct {
     u32 xv, xi, cw, hw; /* the first stub's vertices, indices and count | home, and the header's words (bj_hw) */
     u32 cnt, part;      /* its indices; its part (~0u: none, no indices) */
@@ -5397,8 +5693,11 @@ static u32 bj_hw(const u32 *h) {
 }
 static BjPk *bj_pk(const BjSlot *t) { return (BjPk *)(void *)(bj_arena + t->pk); }
 static BjPart *bj_parts(const BjSlot *t) { return (BjPart *)(void *)(bj_arena + t->pt); }
-static u32 *bj_ix(const BjSlot *t) { return bj_arena + t->ix; }
+static BjIx *bj_ix(const BjSlot *t) { return (BjIx *)(void *)(bj_arena + t->ix); }
 static u32 bj_vs(u32 sk) {
+#ifdef KH1_N3DS
+    if (sk) return KH1_VTX_SKP_STRIDE;
+#endif
     return sk == 2 ? (u32)sizeof(KH1GpuVertSk4) : sk ? (u32)sizeof(KH1GpuVertSk) : (u32)sizeof(KH1GpuVert);
 }
 /* a cached op's cull mode, as r_native_op_in's */
@@ -5407,13 +5706,13 @@ static u32 bj_cull(const u32 *h) {
     return (h[7] ? kh1_pipes_nat_cull : KH1_NAT_CULL_NONE) | (p == 11 || p == 13 ? KH1_NAT_LIN : 0);
 }
 /* n 16-bit indices from natvb's memory (bulk: cmdbuf.c vb_index32's reason) as 32-bit ones plus b */
-static void bj_index32(u32 *o, const u16 *xi, u32 n, u32 b) {
+static void bj_index32(BjIx *o, const u16 *xi, u32 n, u32 b) {
     u16 t[512];
     u32 i, k, j;
     for (i = 0; i < n; i += k) {
         k = n - i < 512 ? n - i : 512;
         memcpy(t, xi + i, k * 2);
-        for (j = 0; j < k; j++) o[i + j] = b + t[j];
+        for (j = 0; j < k; j++) o[i + j] = (BjIx)(b + t[j]);
     }
 }
 /* the chain's packets checked (every record a stub of one entry, its indices following on), its entry made; 0 when it
@@ -5422,7 +5721,8 @@ static BjSlot *bj_make(u32 slot, u32 id, const u32 *refs, u32 n) {
     BjSlot *t = &bj_tab[slot];
     BjPk *pk;
     BjPart *pt = 0;
-    u32 i, r, total = 0, nparts = 0, words, *ix, cull = 0;
+    u32 i, r, total = 0, nparts = 0, words, cull = 0;
+    BjIx *ix;
     t->id = id;
     t->epoch = bj_epoch;
     t->n = n;
@@ -5431,9 +5731,14 @@ static BjSlot *bj_make(u32 slot, u32 id, const u32 *refs, u32 n) {
         kh1_pipes_bj_no[3]++;
         return 0;
     }
-    if (!bj_arena && !(bj_arena = (u32 *)malloc(BJ_WORDS * 4u))) {
-        kh1_pipes_bj_no[1]++;
-        return 0;
+    if (!bj_arena) { /* (2026-12-30: refused, asked again now and then only: 1,712 times in a session on the console, a search of the whole heap each) */
+        static u32 wait;
+        if (wait) wait--;
+        if (wait || !(bj_arena = (u32 *)malloc(BJ_WORDS * 4u))) {
+            if (!wait) wait = 4096;
+            kh1_pipes_bj_no[1]++;
+            return 0;
+        }
     }
     for (i = 0; i < n; i++) { /* the packets: all stubs, one entry's, its indices one after another */
         const u32 *h = (const u32 *)(unsigned long)refs[i * 8], *q = h + 8;
@@ -5459,7 +5764,7 @@ static BjSlot *bj_make(u32 slot, u32 id, const u32 *refs, u32 n) {
         }
         total += cnt;
     }
-    words = n * (u32)(sizeof(BjPk) / 4) + n * (u32)(sizeof(BjPart) / 4) + total;
+    words = n * (u32)(sizeof(BjPk) / 4) + n * (u32)(sizeof(BjPart) / 4) + (total * (u32)sizeof(BjIx) + 3) / 4;
     if (words > BJ_WORDS / 4) {
         kh1_pipes_bj_no[1]++;
         return 0;
@@ -5557,13 +5862,19 @@ static void bj_mats(const u32 *a, const BjSlot *t, const u32 *refs, u32 s, f32 *
 /* the chain drawn from its entry; 0 (nothing drawn) when the ring has no room for its indices */
 static int bj_draw(const u32 *a, BjSlot *t, const u32 *refs) {
     const BjPart *pt = bj_parts(t);
-    const u32 *ix = bj_ix(t);
+    const BjIx *ix = bj_ix(t);
     u32 i, s, seq = 0, need = 0;
     int kept;
     /* 0.0.68 (natbjk): the indices from natjc's GPU memory while that copy is still this entry's, else written there
      * again; the ring only when neither */
     kept = t->jok && kh1_cmd_jc_live(t->jent, t->jgen);
     if (!kept && t->ni) kept = t->jok = kh1_cmd_jc_put(ix, t->ni, &t->jent, &t->jgen, &t->joff);
+#ifdef KH1_N3DS
+    if (!kept) { /* (the ring's lists are 32-bit ones: each packet on its own) */
+        kh1_pipes_bj_no[2]++;
+        return 0;
+    }
+#endif
     for (s = 0; s < t->nparts && !kept; s++) need += pt[s].ni * 4 + 32;
     if (!kept && (rec->vring.head > rec->vring.slot || need > rec->vring.slot - rec->vring.head)) {
         kh1_pipes_bj_no[2]++;
@@ -5573,21 +5884,29 @@ static int bj_draw(const u32 *a, BjSlot *t, const u32 *refs) {
         u32 q = ((const u32 *)(unsigned long)refs[i * 8])[15];
         if ((s32)(q - seq) > 0) seq = q;
     }
+    { /* (natdraw.c kh1_natvb_bydraw: the chain's one colour and fog) */
+        extern int kh1_natvb_bydraw;
+        const u32 *h = (const u32 *)(unsigned long)refs[0];
+        u32 pg = h[0] & 0xFF;
+        kh1_cmd_byc = h[4];
+        kh1_cmd_byf = kh1_natvb_bydraw && (pg == 10 || pg == 11 || pg == 13 || pg == 15 || pg == 18) ? 0x100 | (h[5] & 0xFF) : 0;
+    }
     for (s = 0; s < t->nparts; s++) {
         const BjPart *g = &pt[s];
         bj_mats(a, t, refs, s, bj_m);
         nt_mark(0);
         if (kept)
-            kh1_cmd_native_bjk(rec, &last_d, &last_p, (const void *)(unsigned long)g->xv, ix + g->i0, t->joff + g->i0 * 4,
+            kh1_cmd_native_bjk(rec, &last_d, &last_p, (const void *)(unsigned long)g->xv, (const u32 *)(const void *)(ix + g->i0), t->joff + g->i0 * (u32)sizeof(BjIx),
                                g->ni, bj_m + g->lo * 16, g->hi - g->lo, g->lo, t->cull, seq, g->sk);
         else
-            kh1_cmd_native_bj(rec, &last_d, &last_p, (const void *)(unsigned long)g->xv, ix + g->i0, g->ni,
+            kh1_cmd_native_bj(rec, &last_d, &last_p, (const void *)(unsigned long)g->xv, (const u32 *)(const void *)(ix + g->i0), g->ni,
                               bj_m + g->lo * 16, g->hi - g->lo, g->lo, t->cull, seq, g->sk);
         nt_mark(2);
         kh1_pipes_nat_draws++;
         kh1_pipes_nat_tris += g->ni / 3;
         kh1_pipes_bj_draws++;
     }
+    kh1_cmd_byf = 0;
     return 1;
 }
 /* check mode: what the entry would draw against what the packets drawn one by one would (r_native_op_in's cached
@@ -5595,7 +5914,7 @@ static int bj_draw(const u32 *a, BjSlot *t, const u32 *refs) {
 static void bj_check(const u32 *a, const BjSlot *t, const u32 *refs) {
     const BjPk *pk = bj_pk(t);
     const BjPart *pt = bj_parts(t);
-    const u32 *ix = bj_ix(t);
+    const BjIx *ix = bj_ix(t);
     u32 i, r, k, s, bad = 0, why = 0, at = 0, *pos;
     static u32 said, used[BJ_PK];
     pos = used;
@@ -6353,6 +6672,9 @@ static int snap_bits_check(const u32 *pg) { /* (snapbits=2) */
 static void snap_want_xfer(u32 dir, u32 bb_lo, u32 bb_hi, u32 pos_lo, u32 pos_hi, u32 reg_lo, u32 reg_hi) {
     u32 bp = bb_hi & 0x3FFF, bw = bb_hi >> 16 & 63, psm = bb_hi >> 24 & 63, dx = pos_hi & 2047, dy = pos_hi >> 16 & 2047;
     u32 w = reg_lo & 0xFFF, h = reg_hi & 0xFFF, p0, p1, p, hit = kh1_pipes_snapoff == 2;
+#ifdef KH1_N3DS /* (2026-12-31: which pages a frame copy would need, and there is none here) */
+    if (!kh1_pipes_snap) return;
+#endif
     (void)dir;
     (void)bb_lo;
     (void)pos_lo;
@@ -6377,6 +6699,9 @@ static void snap_want_xfer(u32 dir, u32 bb_lo, u32 bb_hi, u32 pos_lo, u32 pos_hi
 static void snap_targets(void) {
     u32 i, q, f, n, w[16];
     int chk = kh1_pipes_snapbits == 2;
+#ifdef KH1_N3DS
+    if (!kh1_pipes_snap) return;
+#endif
     if (chk) __atomic_store_n(&snap_tseq, snap_tseq + 1, __ATOMIC_SEQ_CST);
     if (chk) __atomic_thread_fence(__ATOMIC_SEQ_CST);
     memset(w, 0, sizeof w);
@@ -6832,7 +7157,7 @@ static void report_cmds(void) {
            "%u read a render target, %u write one; %u scenes split by a transfer on their own target, %u uploads into "
            "another target inside a scene; %u times passes drawn ahead of a scene they split\n", t->uploads, t->copies,
            t->cluts, t->pal_fills, t->textures, t->texels, t->tgt_reads, t->tgt_writes, t->splits, t->xfer_joins, t->hoists);
-    {   /* session 128: the GXM calls (include/platform/gxmrec.h) */
+    if (gxm) { /* session 128: the GXM calls (include/platform/gxmrec.h) */
         const KH1GxmCount *g = &gxm->total;
         printf("kh1-host:   gxm: %u frames, %u calls (a frame at most %u, %u scenes), %u scenes (%u load, %u store), %u draws, "
                "%u program sets, %u texture sets, %u region sets; %u texture uploads, %u palette fills, %u palette "

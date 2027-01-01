@@ -20,6 +20,7 @@
 #include "iop.h"
 
 int printf(const char *, ...);
+int snprintf(char *, unsigned int, const char *, ...);
 void *memcpy(void *, const void *, unsigned int);
 char *getenv(const char *);
 int strncmp(const char *, const char *, unsigned int);
@@ -47,6 +48,7 @@ static u32 fifo_num[SND_FIFO];
 static volatile int fifo_head, fifo_tail;
 
 u32 kh1_snd_ticks, kh1_snd_rpcs, kh1_snd_fifo_full;
+unsigned long kh1_host_frame(void);
 
 static void lock(void) { if (snd_lock_fn) snd_lock_fn(); }
 static void unlock(void) { if (snd_unlock_fn) snd_unlock_fn(); }
@@ -162,9 +164,69 @@ static void drain(void) {
     }
 }
 
+/* The driver's two music slots (LIBSSL.IRX: 180 bytes each at 0xE0350: the state at +0, 0 not playing; the bar, the beat and its fraction at +0x18,
+ * +0x19, +0x1A; paused (2) at +8; bit 7 of +0x46 "the other one begins at my next even bar", set by RPC 0x2F; the bars that makes even at +0x47).
+ * RPC 0x30 answers a slot's state: event/sound.c func_001e8b50 waits for it (script library 505) */
+#ifndef KH1_IOP_BASE
+#define KH1_IOP_BASE 0x00040000 /* where iop.c loads the driver */
+#endif
+#define SND_MUSIC 0xE0350u
+static const u8 *music_slot(int i) { return kh1_iop_ram + KH1_IOP_BASE + SND_MUSIC + 180u * (u32)i; }
+int kh1_snd_music_state(int i) { return snd_on ? (s8)music_slot(i & 1)[0] : -1; }
+void kh1_snd_music_print(const char *what) {
+    int i;
+    if (!snd_on) return;
+    printf("kh1-music: frame %lu, tick %u: %s", kh1_host_frame(), kh1_snd_ticks, what);
+    for (i = 0; i < 2; i++) {
+        const u8 *p = music_slot(i);
+        printf("; slot %d: state %d, bar %d beat %d+%d of %d, next %d, held %d, volume %d", i, (s8)p[0], (s8)p[0x18], (s8)p[0x19], *(const s16 *)(p + 0x1A), p[0x47],
+               p[0x46] >> 7, (s8)p[8], *(const s16 *)(p + 0x24));
+    }
+    printf("\n");
+}
+
+/* RPC 0x2F (script library 504): the track of a slot follows the other slot's at that one's next even bar; at once when nothing plays there.  A track
+ * being faded out ends with its fade, whatever was to follow it: the driver forgets that, and a scene that waits for the new track (library 505) waits
+ * for ever.  So it was on a console after the Dive's last fight (2026-12-29, two of two): the boss's death fades his music out over some seconds, and the
+ * new track, off the disc a good while after that on a PS2, is off a memory card within a tenth of a second.  Where the even bar came just before
+ * the fade's end the new track began at the fade's last volume, all but silent.  So a request that comes in such a fade is kept until the old
+ * track is over, then handed on: what the driver sees when the disc is slow.  A new volume for the old track, or anything ordered for the new one's
+ * slot, ends the keeping (handed on, or dropped) */
+int kh1_snd_follow_hold = 1;   /* 0: as the driver has it */
+u32 kh1_snd_follow_held;       /* requests kept so far */
+static int follow = -1;        /* the slot whose track waits, -1 none */
+static int fading_out(int i) { /* +0x24 the volume, +0x26 the one it goes to, +0x28 the steps left */
+    const u8 *p = music_slot(i);
+    return (s8)p[0] != 0 && *(const s16 *)(p + 0x28) > 0 && *(const s16 *)(p + 0x26) == 0;
+}
+static void follow_on(void) { /* the tick thread, under the lock, after each tick */
+    s32 slot = follow;
+    if (slot < 0 || fading_out(slot ^ 1)) return;
+    follow = -1;
+    run_rpc(0x2F, &slot, 4, 0, 0);
+}
+static void follow_orders(const s32 *q, int ssize) { /* a queue the game sends: a slot emptied, started or stopped by name no longer waits */
+    int i;
+    for (i = 0; i < ssize / 32 && q[i * 8] != -1; i++)
+        if (((q[i * 8] == 0xC || q[i * 8] == 0xD) && q[i * 8 + 1] == follow) || (q[i * 8] == 0x26 && (u32)q[i * 8 + 1] < 2 && q[i * 8 + 2] == follow)) follow = -1;
+}
+
 /* PlatSifCallRpc for server 17 (from the game thread) */
 void kh1_snd_rpc(unsigned num, void *send, int ssize, void *recv, int rsize) {
     if (ssize > SND_MSG) ssize = SND_MSG;
+    if (num == 0x2F && send && ssize >= 4) { char w[40]; snprintf(w, sizeof w, "slot %d is to follow", (int)*(const s32 *)send); kh1_snd_music_print(w); }
+    if (num == 30 && send) { /* the queue's music orders, for the log: a track sent, started, stopped, its volume, a slot emptied */
+        const s32 *q = send;
+        int i;
+        for (i = 0; i < ssize / 32 && q[i * 8] != -1; i++) {
+            const s32 *c = q + i * 8;
+            char w[80];
+            if (c[0] < 0xB || (c[0] > 0xE && c[0] != 0x26) || (c[0] == 0x26 && ((u32)c[1] > 1 || (u32)c[2] > 1))) continue;
+            snprintf(w, sizeof w, "%s %d %d %d", c[0] == 0xB ? "sent" : c[0] == 0xC ? "start" : c[0] == 0xD ? "stop" : c[0] == 0xE ? "volume" : "emptied",
+                     (int)c[1], (int)c[2], (int)c[3]);
+            kh1_snd_music_print(w);
+        }
+    }
     if (num == 0 && send && ssize >= 4) { /* the bind: the status block's address */
         lock();
         count_ee = (volatile s32 *)(unsigned long)(((const u32 *)send)[0] + SND_COUNT);
@@ -186,11 +248,18 @@ void kh1_snd_rpc(unsigned num, void *send, int ssize, void *recv, int rsize) {
         fifo_num[h] = num;
         fifo_head = (h + 1) % SND_FIFO;
         count_sent(send, ssize);
+        if (follow >= 0) follow_orders(send, ssize);
         unlock();
         return;
     }
     lock();
     drain();
+    if (num == 0x2F && snd_threaded && kh1_snd_follow_hold && send && ssize >= 4 && (u32)*(const s32 *)send < 2 && fading_out(*(const s32 *)send ^ 1)) {
+        follow = *(const s32 *)send; /* (its answer is the slot, as asked: the buffer is the same) */
+        kh1_snd_follow_held++;
+        unlock();
+        return;
+    }
     run_rpc(num, send, ssize, recv, rsize);
     unlock();
 }
@@ -243,6 +312,7 @@ int kh1_snd_tick_step(void) {
     kh1_snd_drain_insns += kh1_iop_insns - i0;
     count_release();
     kh1_iop_tick();
+    if (follow >= 0) follow_on();
     kh1_snd_ticks++;
     kh1_spu2_tick_mark();
     unlock();

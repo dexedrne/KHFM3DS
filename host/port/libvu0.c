@@ -96,6 +96,7 @@ static __inline__ __attribute__((always_inline)) void vu0_rows(float (*d)[4], fl
 }
 #endif
 
+#ifndef KH1_N3DS /* (host/n3ds/fast.S has this one, the product and the copy) */
 /* v0 = m0[0] v1.x + m0[1] v1.y + m0[2] v1.z + m0[3] v1.w */
 void sceVu0ApplyMatrix(float *v0, float (*m0)[4], float *v1) {
 #ifdef VU0_NEON
@@ -118,6 +119,7 @@ void sceVu0MulMatrix(float (*m0)[4], float (*m1)[4], float (*m2)[4]) {
     __builtin_memcpy(m0, r, sizeof(r));
 #endif
 }
+#endif
 
 void sceVu0OuterProduct(float *v0, float *v1, float *v2) {
     PlatVu0Cross3(v0, v1, v2);
@@ -236,9 +238,11 @@ void sceVu0CopyVectorXYZ(float *v0, float *v1) {
     v0[2] = v1[2];
 }
 
+#ifndef KH1_N3DS
 void sceVu0CopyMatrix(float (*m0)[4], float (*m1)[4]) {
     __builtin_memcpy(m0, m1, 64);
 }
+#endif
 
 void sceVu0FTOI4Vector(int *v0, float *v1) {
     int i;

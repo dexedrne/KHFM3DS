@@ -12,7 +12,11 @@ void *memcpy(void *, const void *, __SIZE_TYPE__);
 void *malloc(__SIZE_TYPE__);
 void free(void *);
 
+#ifdef KH1_N3DS /* 512 x 512, the largest texture drawn there (host/n3ds/gpu.c) */
+#define SCRATCH (1u << 18)
+#else
 #define SCRATCH (1u << 20)
+#endif
 u32 kh1_texcache_capacity=256;
 int kh1_texcache_indexed=1;
 static u32 hint_of(u32 lo,u32 hi) { return (lo*2654435761u ^ hi*0x85EBCA6Bu)>>24; }
@@ -168,6 +172,29 @@ static void *tc_alloc(KH1TexCache *c, u32 bytes) {
     else c->alloc_fails++;
     return p;
 }
+#ifdef KH1_N3DS
+/* an entry's texels are given back as soon as they are decoded and taken (kh1_texcache_give): one buffer does for them
+ * all, so a full or broken-up heap never refuses a texture */
+static u32 one_buf[SCRATCH]; /* the drawing thread's, to make textures in (kh1_texcache_spare) */
+static u32 *one_at;          /* the scratch itself holds a decode until it is taken: its texels need no second place */
+static int one_busy;
+static u32 *texels_get(KH1TexCache *c, u32 bytes) {
+    if (one_busy || bytes > c->nscratch * 4) return tc_alloc(c, bytes);
+    one_busy = 1;
+    one_at = c->scratch;
+    c->bytes += bytes;
+    return one_at;
+}
+u32 *kh1_texcache_work(KH1TexCache *c) { return c && !one_busy && c->nscratch >= 512 * 512 ? c->scratch : 0; } /* (between lookups: host/n3ds/render.c reads pictures in it) */
+u32 *kh1_texcache_spare(void) { return one_buf; } /* 512 x 512 words no lookup uses */
+static void texels_free(u32 *p) {
+    if (one_busy && p == one_at) one_busy = 0;
+    else free(p);
+}
+#else
+#define texels_get tc_alloc
+#define texels_free free
+#endif
 /* 0.0.53: an entry dropped to make room, into the history (its layout and texels' hash); why: 0 the budget, 1 a slot,
  * 2 (texoom, #499) an allocation that failed, 3 (#499) the heap's reserve */
 static void gone(KH1TexCache *c, const KH1TexSlot *s, int why) {
@@ -187,7 +214,7 @@ static void drop(KH1TexCache *c, KH1TexSlot *s) {
     else c->nthin--; /* (#517) */
     c->entries--;
     c->bytes -= (s->tex ? s->n * 4 : 0) + s->nraw * 4;
-    free(s->tex);
+    texels_free(s->tex);
     free(s->raw);
     memset(s, 0, sizeof *s);
     c->khi[s - c->slot] = 0;
@@ -239,7 +266,7 @@ static int thin_one(KH1TexCache *c) {
     if (!best) return 0;
     c->texels -= best->n;
     c->bytes -= best->n * 4 + best->nraw * 4;
-    free(best->tex);
+    texels_free(best->tex);
     free(best->raw);
     best->tex = best->raw = 0;
     best->nraw = 0;
@@ -247,6 +274,30 @@ static int thin_one(KH1TexCache *c) {
     c->nthin++;
     return 1;
 }
+
+#ifdef KH1_N3DS /* pipes.c: an entry whose texels were taken gives them back now, as thin_one's do */
+void kh1_texcache_give(KH1TexCache *c, s32 slot) {
+    KH1TexSlot *s = &c->slot[slot];
+    if (!s->n || !s->tex) return;
+    c->texels -= s->n;
+    c->bytes -= s->n * 4 + s->nraw * 4;
+    texels_free(s->tex);
+    free(s->raw);
+    s->tex = s->raw = 0;
+    s->nraw = 0;
+    c->thins++;
+    c->nthin++;
+}
+#endif
+
+#ifdef KH1_N3DS /* host/n3ds/render.c: an entry whose texels it no longer keeps, drawn by no frame for a while (1: gone, decoded again if asked) */
+int kh1_texcache_forget(KH1TexCache *c, s32 slot, u32 age) {
+    KH1TexSlot *s = &c->slot[slot];
+    if (!s->n || c->frame - s->frame < age) return 0;
+    drop(c, s);
+    return 1;
+}
+#endif
 
 /* #499 (docs/vita-gpu-memory-stalls.md "newlib's heap"): the cache fills to its budget, and its entries' raw words come
  * on top, whatever is left of the heap: the copies and tables that ask later then find no room.  kh1_heap_room (the
@@ -332,7 +383,7 @@ static KH1TexSlot *take(KH1TexCache *c, u32 n) {
     c->full_why = KH1_TCF_MEMORY;
     heap_trim(c, n * 4); /* (#499) */
     /* texoom: the heap full (the previous area's entries still held under the budget) drops the oldest entries */
-    while ((s->tex = tc_alloc(c, n * 4)) == 0 && kh1_texcache_oom) {
+    while ((s->tex = texels_get(c, n * 4)) == 0 && kh1_texcache_oom) {
         KH1TexSlot *o = lru(c, 1);
         if (!o) {
             if (thin_one(c)) continue; /* (#517) */
@@ -540,9 +591,9 @@ static const u32 *texcache_get(KH1TexCache *c, u32 lo, u32 hi, u32 stamp, u32 ta
         /* 2026-11-12 (texkey): by the source key index first; on its miss (a key another took the index's place of)
          * every slot scanned as stage 4, and the entry found indexed again */
         s32 x = kh1_texcache_srckey ? sidx_find(c, skey, lo, hi) : -1;
-        u32 nj = x >= 0 ? 1 : KH1_TEXCACHE_SLOTS;
+        u32 nj = x >= 0 ? 1 : layout_count(&layout); /* (2026-12-31: the layout's own slots, in the scan's order, as the paths around this one) */
         for (j = 0; j < nj; j++) {
-            s = &c->slot[i = x >= 0 ? (u32)x : (j + k0) & (KH1_TEXCACHE_SLOTS - 1)];
+            s = &c->slot[i = x >= 0 ? (u32)x : layout_slot(&layout, j)];
             if (c->klo[i] != lo || c->khi[i] != kh) continue;
             if (s->n && s->lo == lo && s->hi == hi && s->has_src && s->skey[0] == skey[0] && s->skey[1] == skey[1] &&
                 s->skey[2] == skey[2]) {

@@ -20,8 +20,15 @@
  * up to ~140 task.c tasks at once (its enemies and shots, all in small slots), which at 0x40000 each used up the
  * pool ~40 in, and the kernel stopped the app on hardware.  Painted stacks over gummi_en (title, Agrabah, the world
  * map, the flight) went no deeper than 4.6 KiB in any task, so the small slots get 16 KiB: all 384 fit in 6 MiB. */
+#ifdef KH1_N3DS
+/* 2026-12-31: there the heap is 31 MiB and a room uses 27 of them: the world map's eight stacks were 2 MiB, one was refused on the console and the
+ * way to the Gummi Ship ended the game (build 38).  Painted there (KH1_HOST_STACKS=1) none went deeper than 4.6 KiB */
+#define TASK_STACK 0x8000
+#define TASK_STACK_SMALL 0x2000
+#else
 #define TASK_STACK 0x40000
 #define TASK_STACK_SMALL 0x4000
+#endif
 #define TK_SMALL 16 /* task.c's first small slot */
 
 #define W(p, off) (*(s32 *)((u8 *)(p) + (off)))
@@ -31,6 +38,26 @@
 #define CANARY_W 16
 #define CANARY 0x6B683173u /* "kh1s" */
 
+/* KH1_HOST_STACKS=1, a test: the stacks are painted whole, and the log says each time one was used deeper than any of its kind */
+static struct { u32 *p, size, used; const char *what; s32 which; } deep[512];
+static u32 deep_n;
+static s32 deep_on(void) {
+    static s32 on = -1;
+    if (on < 0) on = getenv("KH1_HOST_STACKS") != 0;
+    return on;
+}
+static void deep_look(void) {
+    static u32 big, small, n;
+    u32 i, k;
+    if (!deep_on() || ++n % 64) return;
+    for (i = 0; i < deep_n; i++) {
+        u32 *most = deep[i].size > TASK_STACK_SMALL ? &big : &small;
+        for (k = 0; k < deep[i].size / 4 && deep[i].p[k] == CANARY; k++) ;
+        k = deep[i].size - k * 4;
+        if (k > *most) { *most = k; printf("kh1-port: deepest of the %s stacks: %u bytes, %s %d\n", most == &big ? "large" : "small", k, deep[i].what, deep[i].which); }
+    }
+}
+
 static void *task_stack(void **slot, u32 size, const char *what, s32 which) {
     static s32 made;
     static u32 bytes;
@@ -39,7 +66,8 @@ static void *task_stack(void **slot, u32 size, const char *what, s32 which) {
         *slot = kh1_costack_alloc(size);
         if (*slot == 0)
             abort();
-        for (k = 0; k < CANARY_W; k++) ((u32 *)*slot)[k] = CANARY;
+        for (k = 0; k < (deep_on() ? size / 4 : CANARY_W); k++) ((u32 *)*slot)[k] = CANARY;
+        if (deep_n < 512) { deep[deep_n].p = *slot; deep[deep_n].size = size; deep[deep_n].what = what; deep[deep_n].which = which; deep_n++; }
         bytes += size;
         /* one line a stack: the pool (host/vita/main.c, 12 MiB) */
         printf("kh1-port: task stack %d made (%s %d, %u KiB; %u KiB of task stacks)\n", ++made, what, which,
@@ -50,6 +78,7 @@ static void *task_stack(void **slot, u32 size, const char *what, s32 which) {
 
 static void stack_check(const void *stack, const char *what, s32 which) {
     u32 k;
+    deep_look();
     if (stack == 0)
         return;
     for (k = 0; k < CANARY_W; k++)
@@ -331,3 +360,35 @@ void func_001bfac8(void) {
         return;
     tk_enter(s, &tk_uc[cur]);
 }
+
+#ifdef KH1_N3DS
+/* The stacks given back once no task is left (the world map and the flight behind us): up to 1.5 MiB that the rooms want.  From the frame's end, on
+ * the main thread's own stack.  D_0037A16C's memory may be something else's by then: a slot that looks used only keeps the stacks a while longer */
+static u32 let_go(void **stack) {
+    u32 i, n = 0;
+    if (*stack == 0) return 0;
+    for (i = 0; i < deep_n; i++)
+        if (deep[i].p == *stack) { n = deep[i].size; deep[i] = deep[--deep_n]; break; }
+    if (n == 0) return 0; /* (made after the list was full: kept) */
+    free(*stack);
+    *stack = 0;
+    return n;
+}
+void kh1_tasks_rest(void) {
+    static u32 still;
+    u32 i, n = 0;
+    if (deep_n == 0) return;
+    if (D_0037A168 != 0) { still = 0; return; }
+    if (D_0037A16C)
+        for (i = 1; i < TK_SLOTS; i++)
+            if (D_0037A16C[i].used) { still = 0; return; }
+    for (i = 0; i < 8; i++)
+        if (D_00669A18[i]) { still = 0; return; }
+    if (++still < 120) return;
+    still = 0;
+    for (i = 0; i < TK_SLOTS; i++) n += let_go(&tk_stack[i]);
+    n += let_go(&tk_fin_stack);
+    for (i = 0; i < SA_MAX; i++) { n += let_go(&sa_co[i].stack); sa_co[i].ctx = 0; }
+    printf("kh1-port: no task left: %u KiB of stacks given back\n", n >> 10);
+}
+#endif

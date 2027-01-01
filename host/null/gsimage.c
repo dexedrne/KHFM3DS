@@ -647,7 +647,11 @@ u32 kh1_gs_load_us, kh1_gs_loads, kh1_gs_loads_same, kh1_gs_load_bytes;
  * worker as an op naming the generation and the kept copy, which kh1_gsmem_image_same matches without a compare
  * (gsmem.c kh1_gsmem_image_gen); new bytes are copied in after a sync (no op still reads the copy), with a new
  * generation, and the worker uploads them from the copy.  The worker's work is in order with the sends as before. */
+#ifdef KH1_N3DS
+#define BIG_KEPT 5
+#else
 #define BIG_KEPT 8
+#endif
 typedef struct {
     u32 k[5], bytes, gen, use, pos, keyed, own; /* own: never overwritten */
     u8 *copy;
@@ -673,7 +677,11 @@ int kh1_gs_ldgen = 1;
 #ifndef SML_KEPT
 #define SML_KEPT 256 /* (a host build may set fewer: smlsrc's copies given up often) */
 #endif
+#ifdef KH1_N3DS
+#define SML_BYTES (2u << 20)
+#else
 #define SML_BYTES (8u << 20) /* the copies' budget */
+#endif
 static KeptLoad sml[SML_KEPT];
 static u32 sml_bytes;
 u32 kh1_gs_lg_n, kh1_gs_lg_same, kh1_gs_lg_trusted, kh1_gs_lg_full, kh1_gs_lg_bad, kh1_gs_lg_new, kh1_gs_lg_evict, kh1_gs_lg_bytes, kh1_gs_lg_us;
@@ -853,9 +861,56 @@ static void lk_bind(KeptLoad *e, int small) {
     if (small && kh1_gs_smlsrc == 2) e->chk = sml_hash(e->copy, e->bytes);
     e->sts = SM_ON ? kh1_gsmem_trust_sample(e->copy, e->bytes) : 0; /* (#423: the binding's ts) */
 }
+#ifdef KH1_N3DS
+#define TEST_REFUSED 0
+void *kh1_n3ds_keep_alloc(unsigned long n); /* host/n3ds/main.c: none when little is left */
+#define KEEP_ALLOC kh1_n3ds_keep_alloc
+#else /* KH1_HOST_LDREFUSE=1: every large copy refused, as a full heap refuses it (the 3DS) */
+#define TEST_REFUSED (getenv("KH1_HOST_LDREFUSE") != 0)
+#define KEEP_ALLOC malloc
+#endif
+#ifdef KH1_N3DS
+/* Little of the heap is left (KEEP_ALLOC refused one): the two small copies used longest ago given back, or when there is none a large one, so
+ * that the stores shrink while others need the room and grow again after.  (Refused alone they kept the 2 MiB they had, and the Gummi flight's
+ * tasks found no stack: the emulator with 2.5 MiB less.)  Where load_kept gives its own back: the game thread, the walker done */
+static void keep_less(void) {
+    u32 n, j, v;
+    for (n = 0; n < 2; n++) {
+        for (v = SML_KEPT, j = 0; j < SML_KEPT; j++)
+            if (sml[j].copy && (v == SML_KEPT || sml[j].use < sml[v].use)) v = j;
+        if (v == SML_KEPT) break;
+        kh1_gs_lg_evict += sml[v].keyed;
+        sml[v].keyed = 0;
+        if (sml[v].own) { copy_drop(&sml[v], 1); continue; }
+        kh1_gsq_wait(sml[v].pos);
+        free(sml[v].copy);
+        sml_bytes -= sml[v].cap;
+        sml[v].copy = 0;
+        sml[v].cap = 0;
+    }
+    if (n) return;
+    for (v = BIG_KEPT, j = 0; j < BIG_KEPT; j++)
+        if (big[j].copy && (v == BIG_KEPT || big[j].use < big[v].use)) v = j;
+    if (v == BIG_KEPT) return;
+    big[v].keyed = 0;
+    if (big[v].own) { copy_drop(&big[v], 0); return; }
+    kh1_gsq_wait(big[v].pos);
+    free(big[v].copy);
+    big[v].copy = 0;
+}
+#else
+#define keep_less() ((void)0)
+#endif
 static int load_kept(KeptLoad *t, u32 nt, int small, const u32 *a, const void *src) {
     u32 i, k = nt, b[14], same = 0, h = small ? key_hash(a) : 0;
-    for (i = 0; i < nt; i++)
+    /* 2026-12-30: where the small loads of a hash were found last, asked before the table is gone through: ~50 loads a picture come again and again, each
+     * read some 128 entries of 90 bytes to be found.  A hint only: the entry's own words decide, as below */
+    static u16 sml_at[256];
+    u16 *at = &sml_at[(h ^ h >> 13) & 255];
+    if (small && *at < nt && t[*at].copy && t[*at].keyed && t[*at].h == h && t[*at].bytes == a[5] && t[*at].k[0] == a[0] && t[*at].k[1] == a[1] &&
+        t[*at].k[2] == a[2] && t[*at].k[3] == a[3] && t[*at].k[4] == a[4])
+        k = *at;
+    else for (i = 0; i < nt; i++)
         if (t[i].copy && t[i].keyed && t[i].h == h && t[i].bytes == a[5] && t[i].k[0] == a[0] && t[i].k[1] == a[1] &&
             t[i].k[2] == a[2] && t[i].k[3] == a[3] && t[i].k[4] == a[4]) {
             k = i;
@@ -928,11 +983,12 @@ static int load_kept(KeptLoad *t, u32 nt, int small, const u32 *a, const void *s
                 t[v].keyed = 0;
             }
             if (!t[k].copy) {
-                t[k].copy = (u8 *)malloc(cap);
+                t[k].copy = (u8 *)KEEP_ALLOC(cap);
                 if (!t[k].copy) {
                     t[k].keyed = 0;
                     t[k].cap = 0;
                     if (old < nt) t[old].keyed = 0;
+                    keep_less();
                     return 0;
                 }
                 t[k].cap = cap;
@@ -941,9 +997,10 @@ static int load_kept(KeptLoad *t, u32 nt, int small, const u32 *a, const void *s
             kh1_gs_lg_new++;
         } else if (!t[k].copy || t[k].bytes < a[5]) {
             free(t[k].copy);
-            t[k].copy = (u8 *)malloc(a[5]);
+            t[k].copy = TEST_REFUSED ? 0 : (u8 *)KEEP_ALLOC(a[5]);
             if (!t[k].copy) {
                 t[k].keyed = 0;
+                keep_less();
                 return 0;
             }
         }
@@ -962,6 +1019,7 @@ static int load_kept(KeptLoad *t, u32 nt, int small, const u32 *a, const void *s
         t[k].tsrc = src;
         lt_keep(&t[k], small, src, a[5]);
     }
+    if (small) *at = (u16)k;
     t[k].use = ++big_use;
     for (i = 0; i < 6; i++) b[i] = a[i];
     b[6] = t[k].gen;
@@ -995,10 +1053,15 @@ static void j_load(const u32 *a, const u32 *d, u32 n) {
     (void)n;
     kh1_gsq_put_bytes(w_load, a, 9, d, a[5]);
 }
+void kh1_ppp_barrier(void) __attribute__((weak));
 int PlatGsExecLoadImage(void *lp, void *src) {
     const u32 *q = (const u32 *)lp;
     u32 bb = q[5], w = q[12] & 0xFFF, h = q[13] & 0xFFF, n = psm_size(bb >> 24 & 63), a[9];
     if (kh1_host_trace < 2) return 0;
+    /* An effect's sends wait in ppp.c's batch while its pass runs, and the next effect loads its textures into the same pages: what
+     * waits goes first, or it is drawn with the later effect's (the Dive's light beams, 128 x 256 at 0x3880, came out of a 256 x 64
+     * picture: ragged curtains behind the pedestals) */
+    if (&kh1_ppp_barrier) kh1_ppp_barrier();
     ldp_env();
     if (kh1_gs_smap == 2) sm_thread(0); /* (#427) */
     /* session 141: the bytes copied for the GS side's worker (gsqueue.h), in order with the sends */

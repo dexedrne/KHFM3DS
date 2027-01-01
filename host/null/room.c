@@ -75,6 +75,7 @@ void PlatRoomChange(s32 kind, s32 world, s32 room, s32 area, s32 entrance) {
 }
 
 static s32 goto_w = -1, goto_r, goto_e;
+static s32 goto_a = -1; /* 2026-12-30: W,R,E,A: that area of the room (which of its scenes), not the one the save has come to */
 static u32 goto_stood;
 static unsigned long goto_from; /* 2026-11-16: W,R,E@F, not before frame F (a route that plays one world first) */
 static const char *goto_next;   /* 2026-12-01: W,R,E[@F];W,R,E[@F]...: the next jump, armed once one is made */
@@ -85,7 +86,9 @@ static void goto_parse(const char *p) {
     goto_next = semi ? semi + 1 : 0;
     if (at && semi && at > semi) at = 0;
     goto_from = 0;
-    if (sscanf(p, "%d,%d,%d", &gw, &gr, &ge) == 3) kh1_room_goto_arm(gw, gr, ge);
+    int ga = -1;
+    if (sscanf(p, "%d,%d,%d,%d", &gw, &gr, &ge, &ga) >= 3) kh1_room_goto_arm(gw, gr, ge);
+    goto_a = ga;
     if (at)
         for (at++; *at >= '0' && *at <= '9'; at++) goto_from = goto_from * 10 + (unsigned long)(*at - '0');
 }
@@ -104,6 +107,10 @@ static void goto_poll(void) {
     }
     if (++goto_stood < KH1_ROOM_GOTO_WAIT) return;
     kh1_room_goto_done = 1;
+    if (goto_a >= 0) { /* (the room reads it from the save's own table when it is loaded) */
+        extern void func_00111600(s32, s32, u8);
+        func_00111600(goto_w, goto_r, (u8)goto_a);
+    }
     area = func_00111660(goto_w, goto_r);
     printf("kh1-host: goto: world %d room %d entrance %d (area %d) asked for at frame %lu\n", (int)goto_w, (int)goto_r,
            (int)goto_e, (int)area, kh1_host_frame());
