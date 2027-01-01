@@ -10,9 +10,37 @@ void st8(unsigned a,uint8_t x) { ram[a]=x; }
 }
 #include "action.hpp"
 #include "title.hpp"
+#include "Touch.h"
 using namespace ps2;
 using namespace smc;
 int main() {
+    for (const auto viewport : {KHPoint{951,669}, KHPoint{890,626}, KHPoint{720,326}, KHPoint{568,300}}) {
+        for (int size : {85,100,105}) {
+            auto a=kh_layout(viewport.x,viewport.y,size,true,true);
+            for (int i=0;i<KHKeys;i++) {
+                auto c=kh_center(a,i);
+                assert(c.x>=a.size/2 && c.x<=a.width-a.size/2);
+                assert(c.y>=a.size/2 && c.y<=a.height-a.size/2);
+                assert(kh_at(a,c.x,c.y)==i);
+                for (int j=0;j<i;j++) {
+                    auto other=kh_center(a,j);
+                    assert(hypot(other.x-c.x,other.y-c.y)>=a.size);
+                }
+            }
+            for (int side : {0,1}) {
+                auto c=kh_home(a,side);
+                assert(kh_at(a,c.x,c.y)==-1);
+            }
+        }
+    }
+    const auto layout=kh_layout(951,669,100,false,false);
+    assert(layout.size==50 && !kh_visible(layout,0) && !kh_visible(layout,KHSlots));
+    assert(kh_at(layout,90,467.5)==-1 && kh_at(layout,915,521.5)==KHFace+1);
+    KHPoint origin={0,0};
+    assert(kh_drag(&origin,{0,8},50,false).y==0);
+    auto aim=kh_drag(&origin,{60,-80},50,false);
+    assert(origin.x==30 && origin.y==-40 && fabs(aim.y+.8)<1e-6);
+    assert(kh_drag(&origin,{-70,-40},50,true).x==-1 && origin.x==30);
     st32(0xf2c708,26); title(); assert(visible==logo);
     request=logo; title(); assert(ld32(0x2c5ad4)==8);
     st32(0xf2c708,27); st32(0xf2c704,2); request=loadGame; title();

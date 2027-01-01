@@ -30,7 +30,30 @@ def apply(backend):
             controller.values[@"KHSMC3"] = @"1";
             controller.values[@"DHD_ASPECT"] = @"stretch";
             controller.values[@"touch_opacity"] = @"60";
+        }
+        if (!controller.values[@"KHSMC4"]) {
+            controller.values[@"KHSMC4"] = @"1";
+            controller.values[@"touch_opacity"] = @"25";
+            controller.values[@"touch_stick"] = @"floating";
+            controller.values[@"touch_size"] = @"auto";
+            controller.values[@"touch_auto_hide"] = @"0";
         }''')
+    replace(launcher, '        UIButton *edit = [UIButton buttonWithType:UIButtonTypeSystem];', '''        [self choice:@"Layout" key:@"kh_layout" values:@[@"action", @"custom"]
+              labels:@[@"Action", @"Custom"] fallback:@"action"];
+        BOOL action = ![self.values[@"kh_layout"] isEqual:@"custom"];
+        if (action) {
+            [self toggle:@"Show D-pad" key:@"kh_arrows" fallback:@"1"];
+            [self toggle:@"L1 shortcuts" key:@"kh_slots" fallback:@"1"];
+            [self choice:@"Look sensitivity" key:@"kh_look" values:@[@"50",@"75",@"100",@"125",@"150",@"200"]
+                  labels:@[@"50%",@"75%",@"100%",@"125%",@"150%",@"200%"] fallback:@"100"];
+            [self choice:@"Button size" key:@"touch_size" values:@[@"85",@"auto",@"105"]
+                  labels:@[@"Small",@"Medium",@"Large"] fallback:@"auto"];
+        } else {
+        UIButton *edit = [UIButton buttonWithType:UIButtonTypeSystem];''')
+    replace(launcher,'        [self choice:@"Button opacity"', '''        }
+        [self choice:@"Button opacity"''')
+    replace(launcher,'            weakSelf.values[key] = value;', '''            weakSelf.values[key] = value;
+            if ([key isEqual:@"kh_layout"]) [weakSelf changeTab:weakSelf.tabs];''')
     pad=ui/'PS2Touch.m'
     replace(pad, '''    {.265,.43}, {.90,.57}, {.106,.755}, {.777,.82}, {.095,.23}, {.095,.095},
     {.905,.23}, {.905,.095}, {.445,.91}, {.555,.91}, {.30,.845}, {.65,.895}''',
@@ -47,6 +70,9 @@ def apply(backend):
         [feedback impactOccurredWithIntensity:(next.buttons & PS2Circle) ? 0.93 : 0.55];
         [feedback prepare];
     }
+    [self commitState:next];
+}
+- (void)commitState:(PS2TouchPad)next {
     self.visual = next;''')
     replace(pad, '    NSArray *symbols = @[@"△",@"○",@"×",@"□"];', '''    NSArray *symbols = @[@"Y",@"B",@"A",@"X"];
     NSArray<UIColor *> *tints = @[[UIColor colorWithRed:1 green:.82 blue:.28 alpha:1],
@@ -81,6 +107,14 @@ def apply(backend):
     replace(pad, 'PS2AnalogAxes(p.x-finger.origin.x, p.y-finger.origin.y, [self analog],', 'PS2AnalogAxes(1.28*(p.x-finger.origin.x), 1.28*(p.y-finger.origin.y), [self analog],')
     replace(pad, 'if (hypot(x-directions[i].x*1.16,y-directions[i].y*1.16) < .78)', 'if (hypot(x-directions[i].x*1.16,y-directions[i].y*1.16) < .81)')
     replace(pad, ' < .72*u) return g;', ' < .81*u) return g;')
+
+    for name in ('Touch.h','Touch.inc'):
+        (ui/name).write_bytes(Path(__file__).with_name(name).read_bytes())
+    replace(pad, '@interface PS2LayoutEditor : UIViewController',
+            '#include "Touch.inc"\n\n@interface PS2LayoutEditor : UIViewController')
+    replace(pad, 'PS2PadView *pad = [[PS2PadView alloc] initWithFrame:ui.bounds];',
+            '''Class viewClass = [options[@"kh_layout"] isEqual:@"custom"] ? PS2PadView.class : KHControlPad.class;
+    PS2PadView *pad = [[viewClass alloc] initWithFrame:ui.bounds];''')
 
 if __name__=='__main__':
     apply(Path('ps/Backend'))

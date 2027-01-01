@@ -32,7 +32,9 @@ The beach title uses **Start** on touch or **Menu** or **B** on a controller. Ta
 | Y | Triangle | Context action |
 | Hold Y, tap B or X | Triangle + Circle or Square | Light or Shadow at three Drive bars |
 
-The touch buttons and Drive hints use Xbox letters. The game’s own tutorial art still uses PlayStation symbols.
+With **Action** touch controls, drag anywhere clear of the buttons on the left to move or on the right to look. The sticks follow your thumbs. Slide between buttons to change commands, or hold two fingers for a combo. **Menu** sends Start and **Select** sends Select. Each L1 shortcut holds the shoulder and its letter together.
+
+Use **Settings → Controls** to switch to fixed sticks, change look sensitivity or hide the arrows and shortcuts. Choose **Custom** to use your saved button positions. The touch buttons and Drive hints use Xbox letters. The game’s own tutorial art still uses PlayStation symbols.
 
 Experimental on iOS 18 and later. Startup and early tutorial checks cover the English v2.001 image. Full story progression, every battle and save recovery still need testing. The build uses PS2Apple’s GPL launcher and MIT runtime with SDL3, wgpu-native and Play MPEG. The package includes the component notices.
 

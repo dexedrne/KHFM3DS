@@ -59,6 +59,13 @@
             }
         }
         unsigned m = smc_meter(), kind = m>>8 & 3;
+        if ([playingPad isKindOfClass:KHControlPad.class]) {
+            KHControlPad *controls=(KHControlPad *)playingPad;
+            if (controls.field != (m != 0)) {
+                controls.field = (m != 0);
+                [controls.artwork setNeedsDisplay];
+            }
+        }
         bar.hidden = !m;
         if (!m) return;
         if (kind) bar.text = [NSString stringWithFormat:@"  %@  %us  %@  ", kind == 1 ? @"SHADOW" : @"LIGHT",
