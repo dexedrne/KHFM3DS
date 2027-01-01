@@ -165,8 +165,10 @@ class Model:
                 points.extend(packet.points(matrices))
                 uv.extend(packet.nodes[:, :2] / 4096)
                 for i, flag in enumerate(packet.nodes[:, 3]):
-                    if flag == 16 or i < 2:
+                    # Blade packets can start mid-strip. Only emit complete triangles.
+                    if flag == 16 or (mat == 0 and i < 2):
                         continue
+                    assert i >= 2
                     idx = start + i
                     faces.append((idx - 2, idx - 1, idx) if flag != 48 else (idx - 1, idx - 2, idx))
                     mats.append(mat)
@@ -176,7 +178,8 @@ class Model:
 def texels(page, height=256):
     """Sample a 256-wide PSMT8 image in 32-bit upload order."""
     x = np.arange(1, 256, 2)[None, :]
-    y = np.arange(height // 128 - 1, height, height // 128)[:, None]
+    assert height in (128, 256) and len(page) == 256 * height
+    y = x.T if height == 256 else np.arange(128)[:, None]
     block = (y & ~15) * 256 + (x & ~15) * 2
     bank = (((y + 2) >> 2) & 1) * 4
     row = (((y & ~3) >> 1) + (y & 1)) & 7
