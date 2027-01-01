@@ -38,7 +38,12 @@ void func_00121fc4(f32 *d, const f32 *s) {
         return;
     }
     l = PlatVu0Sqrt(l2);
+#ifdef KH1_N3DS
     q = PlatVu0Rcp(l);
+#else
+    /* The unpatched Vita and host headers use this in PlatVu0Normalize3. */
+    q = l == 0.0f ? PlatVu0Float(0x7F7FFFFF) : 1.0f / l;
+#endif
     d[0] = x * q;
     d[1] = y * q;
     d[2] = z * q;
