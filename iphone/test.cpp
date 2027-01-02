@@ -86,8 +86,20 @@ int main() {
     st32(stats+0x3c,100); st32(hero+0x6c,hpSlot);
     st32(hpSlot+0x3c,12); st32(hpSlot+0x40,15);
     st32(0x2c5bb4,0x10000);
-    command(); assert(ld32(0x2c5bb8)==0x10000); restore(); assert(!ld32(0x2c5bb8));
     command(); assert(!ld32(0x2c5bb8)); restore();
+    st32(0x2c5bb8,0x10000); command(); restore();
+    st32(0x2c5bb8,0);
+    for(int i=0;i<8;i++) { command(); assert(!ld32(0x2c5bb8)); restore(); }
+    command(); assert(ld32(0x2c5bb8)==0x10000); restore();
+    // Re-tap during recovery. The buffered tap wins over the hold timer.
+    st32(top+8,1); st32(0x2c5bb8,0x10000); command(); restore();
+    st32(0x2c5bb8,0); st32(0x2c5bb4,0); st32(top+8,0);
+    command(); assert(ld32(0x2c5bb8)==0x10000); restore();
+    command(); assert(!ld32(0x2c5bb8)); restore();
+    st32(0x2c5bb4,0x10000); st32(0x2c5bb8,0x10000);
+    command(); restore(); st32(0x2c5bb8,0);
+    st32(top+12,1); command(); restore(); st32(top+12,0);
+    for(int i=0;i<10;i++) { command(); assert(!ld32(0x2c5bb8)); restore(); }
     auto hit=[] {
         for(int i=0;i<12;i++) { command(); restore(); }
         beginHit(enemy,msg);

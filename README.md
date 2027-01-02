@@ -23,6 +23,8 @@ Sign KHSMC.ipa for your phone, install it and select the same ISO in Files. You 
 
 Tap **Play** on the beach screen or press **Menu** or **B** on a controller. The in-game title and save picker use the original menu. Tap a title row or use the D-pad and **B**. In the save picker use the D-pad, **B** to confirm and **A** to go back. Portrait keeps the game at 4:3 above the controls. Landscape fills the display by default. Select **Settings → Graphics → Original 4:3** to keep the original proportions in landscape. Reduced output resolution is the new default. Choose Display in Graphics for full resolution.
 
+Press **B** on Attack to start a chain and hold it to keep swinging. After closing a menu, release **B** and press again. A tap during recovery queues for the next opening for up to five more command updates.
+
 The compact command list follows the game's cursor, disabled commands and battle state. Use the D-pad to navigate. Submenus and special commands keep their original display.
 
 To dress Sora in the black coat, install NumPy for the Python interpreter used by the build and set `KHSMC_COAT` to the absolute path of your own compatible `FAE_ROXAS.mdlx` before building. The converter uses your disc's field skeleton. It preserves Sora's head, animations and weapon. Change **Settings → Controls → Black coat** before playing to switch back. Cinematics and special world outfits use separate models. The hem can clip in wide poses.

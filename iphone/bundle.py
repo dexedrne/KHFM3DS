@@ -15,7 +15,7 @@ def bundle(root, deps, exe):
     app = out/'Payload'/(name+'.app')
     build.app_bundle(deps,exe,app,profile)
     info = build.bundle_info(profile)
-    info.update(CFBundleVersion='8',CFBundleShortVersionString='0.1.7',PS2AppleCheckEEWindows=True)
+    info.update(CFBundleVersion='9',CFBundleShortVersionString='0.1.8',PS2AppleCheckEEWindows=True)
     for key in ('UISupportedInterfaceOrientations','UISupportedInterfaceOrientations~ipad'):
         info[key] = [*info[key], 'UIInterfaceOrientationPortrait', 'UIInterfaceOrientationPortraitUpsideDown']
     info.update(plistlib.loads((out/'icon.plist').read_bytes()))

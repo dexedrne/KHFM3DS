@@ -12,7 +12,7 @@ inline struct Battle {
     unsigned player, held, tap, repeat, buffer, burst, bars, mover, hitStats, before;
     uint64_t tick, lastGain;
     ArenaDrive drive;
-    bool used, restore;
+    bool used, restore, chaining;
 } b;
 
 inline bool actor(unsigned p) { return p>=0x100000 && p<0x1fff000 && !(p&3); }
@@ -38,11 +38,16 @@ inline void command() {
     if(ld32(0x524f40)!=0x2e3170 || ld32(0x2e3170)!=0x2e2fd8 || ld32(0x2e2fe4) ||
        !ld32(0x2e2fe8) || !actor(table) || ld8(cmd+6)!=1 || ld8(cmd+8) || (held&0x40000)) {
         b.buffer=b.repeat=0;
+        b.chaining=false;
         return;
     }
+    // A held menu confirm must not start a fresh attack chain on return.
+    if(!(held&attack)) b.chaining=false;
+    if(press&attack) b.chaining=true;
     if((held&context) && (press&(attack|evade)) &&
        drive_start(&b.drive,press&evade ? DRIVE_SHADOW : DRIVE_LIGHT,b.tick,b.bars)) {
         b.bars-=DRIVE_COST;
+        b.chaining=false;
         b.buffer=b.repeat=0;
         held&=~(context|attack|evade);
         press&=~(context|attack|evade);
@@ -55,10 +60,10 @@ inline void command() {
             press&=~evade;
             drive_evaded(&b.drive,b.tick,b.tick+b.burst);
         }
-    } else if(((held|press)&attack) || b.buffer) {
+    } else if(b.chaining || b.buffer) {
         if(press&attack) b.buffer=6;
         if(b.repeat) --b.repeat;
-        if(!(ld32(0x2e2fe0)&1) && (!b.repeat || (press&attack))) {
+        if(!(ld32(0x2e2fe0)&1) && (!b.repeat || b.buffer)) {
             press|=attack;
             b.buffer=0;
             b.repeat=9;

@@ -9,7 +9,7 @@
     __weak KHCommands *weakList = list;
     UILabel *drive = [UILabel new];
     drive.textColor = UIColor.systemYellowColor;
-    drive.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
+    drive.backgroundColor = [UIColor colorWithRed:.035 green:.055 blue:.12 alpha:.86];
     drive.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightBold];
     drive.layer.cornerRadius = 7;
     drive.clipsToBounds = YES;
@@ -38,6 +38,7 @@
     }
     __weak UIView *weakTargets=targets;
     __weak UILabel *weakDrive = drive;
+    __block unsigned lastMeter=0;
     [NSTimer scheduledTimerWithTimeInterval:1.0/30 repeats:YES block:^(NSTimer *time) {
         UILabel *bar = weakDrive;
         if (!bar || !bar.window) { [time invalidate]; return; }
@@ -87,6 +88,8 @@
                 [controls.artwork setNeedsDisplay];
             }
         }
+        if (m==lastMeter) return;
+        lastMeter=m;
         bar.hidden = !m;
         if (!m) return;
         if (kind) bar.text = [NSString stringWithFormat:@"  %@  %us  %@  ", kind == 1 ? @"SHADOW" : @"LIGHT",
