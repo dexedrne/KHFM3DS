@@ -1,4 +1,4 @@
-"""Adapt PS2Apple's landscape controller for Final Mix on the unfolded phone."""
+"""Adapt PS2Apple's controller for Final Mix on the unfolded phone."""
 from pathlib import Path
 from launcher import replace
 
@@ -18,12 +18,40 @@ def apply(backend):
         MountedDisc mounted;''')
     replace(host, 'serial, documents, nil, defaults,', 'serial, documents, @"Beach.jpg", defaults,')
     launcher=ui/'PS2Launcher.m'
+    (ui/'Coat.h').write_bytes(Path(__file__).with_name('Coat.h').read_bytes())
+    replace(launcher, 'static SDL_JoystickID chosen_gamepad;', '''#include "Coat.h"
+void kh_dress(unsigned char *model) {
+    static NSData *coat;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSDictionary *settings = [NSUserDefaults.standardUserDefaults dictionaryForKey:SettingsKey];
+        if (![settings[@"kh_coat"] isEqual:@"0"]) {
+            NSURL *url = [NSBundle.mainBundle URLForResource:@"Coat" withExtension:@"bin"];
+            if (url) coat = [NSData dataWithContentsOfURL:url];
+        }
+    });
+    kh_coat(model,coat.bytes,coat.length);
+}
+static SDL_JoystickID chosen_gamepad;''')
+    replace(launcher, '        [self toggle:@"Virtual controller"', '''        if ([NSBundle.mainBundle URLForResource:@"Coat" withExtension:@"bin"])
+            [self toggle:@"Black coat" key:@"kh_coat" fallback:@"1"];
+        [self toggle:@"Virtual controller"''')
+    replace(launcher, 'return UIInterfaceOrientationMaskLandscape;', 'return UIInterfaceOrientationMaskAll;')
+    replace(host, '"LandscapeLeft LandscapeRight"', '"LandscapeLeft LandscapeRight Portrait PortraitUpsideDown"')
+    # Keep the field above the controls on both presentation paths.
+    gpu=backend/'engine/runtime/src/gs/gpu/gpu.cpp'
+    replace(gpu, 'if (output == "stretch") return {sw, sh};',
+            'if (sh > sw && g_mobile_scanout) return {sw, sw * .75f};\n    if (output == "stretch") return {sw, sh};')
+    replace(gpu, '(h - vh) * 0.5f, vw, vh,',
+            'h > w && g_mobile_scanout ? (h - vh) * .18f : (h - vh) * .5f, vw, vh,')
+    replace(host, 'if (options.screen != PS2Stretch) {',
+            'if (outputH > outputW) rh = rw * .75f;\n        else if (options.screen != PS2Stretch) {')
+    replace(host, '(outputH - rh) / 2, rw, rh', '(outputH - rh) * (outputH > outputW ? .18f : .5f), rw, rh')
     replace(launcher,'        if (saved) [controller.values addEntriesFromDictionary:saved];','''        if (saved) [controller.values addEntriesFromDictionary:saved];
         if (!controller.values[@"KHSMC2"]) {
             controller.values[@"KHSMC2"] = @"1";
             controller.values[@"touch_auto_hide"] = @"0";
             controller.values[@"touch_opacity"] = @"80";
-            controller.values[@"output_resolution"] = @"display";
             controller.values[@"stick_dead_zone"] = @"10";
         }
         if (!controller.values[@"KHSMC3"]) {
@@ -37,6 +65,10 @@ def apply(backend):
             controller.values[@"touch_stick"] = @"floating";
             controller.values[@"touch_size"] = @"auto";
             controller.values[@"touch_auto_hide"] = @"0";
+        }
+        if (!controller.values[@"KHSMC7"]) {
+            controller.values[@"KHSMC7"] = @"1";
+            controller.values[@"output_resolution"] = @"reduced";
         }''')
     replace(launcher, '        UIButton *edit = [UIButton buttonWithType:UIButtonTypeSystem];', '''        [self choice:@"Layout" key:@"kh_layout" values:@[@"action", @"custom"]
               labels:@[@"Action", @"Custom"] fallback:@"action"];

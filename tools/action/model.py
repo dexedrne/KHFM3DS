@@ -112,7 +112,7 @@ class Packet:
 
 
 class Model:
-    def __init__(self, data, blade=False):
+    def __init__(self, data, blade=False, coat=False):
         h = 0x90
         assert R("<I", data, h)[0] == 3
         self.count, self.textures, self.bo, self.aux, ng = R("<HHIII", data, h + 16)
@@ -125,11 +125,12 @@ class Model:
         self.groups = []
         assert (self.count, ng) == ((12, 2) if blade else (229, 3)) and len(records) == self.count
         section = h
+        sizes = (12,31,27,17) if blade else (912,313) if coat else (121,)
         for i in range(ng):
             _, mat, _, _, dma, pal, num, _ = R("<8I", data, section + 32 + 32 * i)
-            if mat != (0 if blade else 1):
+            if mat != (0 if blade or coat else 1):
                 continue
-            assert (num in (12, 31, 27, 17) if blade else num == 121) and section + dma + 16 * num <= len(data)
+            assert num in sizes and section + dma + 16 * num <= len(data)
             cursor = section + pal + 4
             limit = cursor + 4 * R("<I", data, cursor - 4)[0]
             tag = section + dma
@@ -155,7 +156,7 @@ class Model:
                 packets.append(packet)
             assert cursor == limit and tag == section + dma + 16 * num
             self.groups.append((mat, packets))
-        assert len(self.groups) == (2 if blade else 1)
+        assert len(self.groups) == (2 if blade or coat else 1)
 
     def mesh(self, matrices):
         points, uv, faces, mats = [], [], [], []

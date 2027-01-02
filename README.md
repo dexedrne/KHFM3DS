@@ -21,7 +21,13 @@ Run `bash iphone/build.sh --check` on a Mac to test combat and compile the iPhon
 
 Sign KHSMC.ipa for your phone, install it and select the same ISO in Files. You can also put the image in the app’s Documents folder as `kh1.iso`. Save at a save point before closing the app.
 
-The beach title uses **Start** on touch or **Menu** or **B** on a controller. Tap New Game, Load or Special Movie directly, or use the D-pad and **B**. The picture stretches to fill the unfolded screen. Select **Settings → Graphics → Original 4:3** to restore the original proportions. Touch controls hide while a controller is connected, unless you enable **Touch with gamepad** in Settings.
+Tap **Play** on the beach screen or press **Menu** or **B** on a controller. The in-game title and save picker use the original menu. Tap a title row or use the D-pad and **B**. In the save picker use the D-pad, **B** to confirm and **A** to go back. Portrait keeps the game at 4:3 above the controls. Landscape fills the display by default. Select **Settings → Graphics → Original 4:3** to keep the original proportions in landscape. Reduced output resolution is the new default. Choose Display in Graphics for full resolution.
+
+The compact command list follows the game's cursor, disabled commands and battle state. Use the D-pad to navigate. Submenus and special commands keep their original display.
+
+To dress Sora in the black coat, install NumPy for the Python interpreter used by the build and set `KHSMC_COAT` to the absolute path of your own compatible `FAE_ROXAS.mdlx` before building. The converter uses your disc's field skeleton. It preserves Sora's head, animations and weapon. Change **Settings → Controls → Black coat** before playing to switch back. Cinematics and special world outfits use separate models. The hem can clip in wide poses.
+
+If you already have VU1 program captures from the same game, point `KHSMC_VU1` to their local directory when building. The build compiles them with the programs collected by the boot probe. Keep the captures, converted model and IPA private.
 
 | Xbox layout | Original prompt | Action |
 | --- | --- | --- |

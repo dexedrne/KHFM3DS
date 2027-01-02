@@ -10,11 +10,22 @@ void st8(unsigned a,uint8_t x) { ram[a]=x; }
 }
 #include "action.hpp"
 #include "title.hpp"
+#include "commands.hpp"
 #include "Touch.h"
+#include "Coat.h"
 using namespace ps2;
 using namespace smc;
 int main() {
-    for (const auto viewport : {KHPoint{951,669}, KHPoint{890,626}, KHPoint{720,326}, KHPoint{568,300}}) {
+    static uint8_t outfit[0x83f00], target[0x83f00];
+    outfit[0x72300]=7;
+    assert(!kh_coat(target,outfit,sizeof(outfit)-1));
+    target[0xd0]=1;
+    assert(!kh_coat(target,outfit,sizeof outfit) && !target[0x72300]);
+    target[0xd0]=0;
+    target[0x1f0]=9;
+    assert(kh_coat(target,outfit,sizeof outfit) && target[0x72300]==7 && target[0x1f0]==9);
+
+    for (const auto viewport : {KHPoint{669,951}, KHPoint{390,763}, KHPoint{320,568}, KHPoint{951,669}, KHPoint{890,626}, KHPoint{720,326}, KHPoint{568,300}}) {
         for (int size : {85,100,105}) {
             auto a=kh_layout(viewport.x,viewport.y,size,true,true);
             for (int i=0;i<KHKeys;i++) {
@@ -41,13 +52,28 @@ int main() {
     auto aim=kh_drag(&origin,{60,-80},50,false);
     assert(origin.x==30 && origin.y==-40 && fabs(aim.y+.8)<1e-6);
     assert(kh_drag(&origin,{-70,-40},50,true).x==-1 && origin.x==30);
+    constexpr unsigned top=0x2e2fd8, full=0x3f800000;
+    st32(top+16,4); st32(top+20,0x36030201); st32(top+12,2); st32(top+4,2);
+    auto menu=hud(0,top,1,full);
+    assert((menu&65535)==0x7321 && ((menu>>16)&3)==2 && ((menu>>21)&15)==2);
+    assert(!hud(1,top,1,full) && !commands);
+    st32(top+20,0xff030201); assert(!hud(0,top,1,full));
+    st32(top+20,0x00030204); assert(hud(0,top,1,full));
+    for(int i=0;i<6;i++) expireHud();
+    assert(!commands);
+    st32(top+12,0); st32(top+4,0); st32(top+20,0);
     st32(0xf2c708,26); title(); assert(visible==logo);
     request=logo; title(); assert(ld32(0x2c5ad4)==8);
     st32(0xf2c708,27); st32(0xf2c704,2); request=loadGame; title();
     assert(!visible && !ld32(0x2c5ad8));
     st32(0x2bc07c,128); title(); assert(visible==newGame && !ld32(0x2c5ad8));
     request=loadGame; title(); assert(ld32(0xf2c700)==1 && ld32(0x2c5ad8)==0x2000);
-    st32(0x2c5ad8,0); st32(0xf2c704,3); request=newGame; title();
+    st32(0x2c5ad8,0);
+    for (auto picker : {30,31}) {
+        st32(0xf2c708,picker); request=loadGame; title();
+        assert(!visible && !request && !ld32(0x2c5ad8));
+    }
+    st32(0xf2c708,27); st32(0xf2c704,3); request=newGame; title();
     assert(!visible && !ld32(0x2c5ad8));
     st32(0xf2c704,2); title(); assert(visible==loadGame);
     for(int n=0;n<6;n++) vblank();

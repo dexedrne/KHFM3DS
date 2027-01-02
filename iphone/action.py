@@ -18,6 +18,25 @@ def install(root, generated, backend):
             replace(path,label,label+f'\n    smc::{hook};')
     with (generated/'unit_000B.cpp').open('a') as stream:
         stream.write('\nextern "C" unsigned smc_meter() { return smc::meter.load(); }\n')
+    # Install before the model loader relocates offsets to guest pointers.
+    model=generated/'unit_0018.cpp'
+    replace(model,'#include "units.hpp"','#include "units.hpp"\nextern "C" void kh_dress(unsigned char *);')
+    replace(model,'L_00161A08:', """L_00161A08:
+    {
+        unsigned base=c.r[4].w[0]&0x1fffffff;
+        if (base && base<=kRamSize-0x83f00 && ld32(base)==0x4a424f4d && ld32(base+4)==0x83ef8)
+            kh_dress(g_ram+base);
+    }""")
+    shutil.copy2(root/'iphone/commands.hpp',generated)
+    draw=generated/'unit_004E.cpp'
+    replace(draw,'#include "units.hpp"','#include "units.hpp"\n#include "commands.hpp"')
+    replace(draw,'L_0023A318:',"""L_0023A318:
+    if (smc::hud(c.r[4].w[0],c.r[5].w[0],c.r[6].w[0],c.f[12])) c.f[12]=0;""")
+    with draw.open('a') as stream:
+        stream.write('''
+extern "C" unsigned kh_commands() { return smc::commands.load(); }
+extern "C" void kh_expire_hud() { smc::expireHud(); }
+''')
     title(root,generated,backend)
 
 def title(root,generated,backend):
@@ -36,11 +55,13 @@ extern "C" void kh_vblank() { smc::vblank(); }
 def interface(root,backend):
     host=backend/'ports/generic/ios/main.mm'
     replace(host,'void register_generated_code();','''void register_generated_code();
-extern "C" void kh_vblank();''')
-    replace(host, 'ps2::g_options.on_vblank = [&] {', 'ps2::g_options.on_vblank = [&] {\n        kh_vblank();')
+extern "C" void kh_vblank();
+extern "C" void kh_expire_hud();''')
+    replace(host, 'ps2::g_options.on_vblank = [&] {', 'ps2::g_options.on_vblank = [&] {\n        kh_vblank(); kh_expire_hud();')
     hud=(root/'iphone/meter.inc').read_text()
     pad=backend/'ios/PS2Touch.m'
-    replace(pad,'#import "PS2AppleUI.h"','#import "PS2AppleUI.h"\n#import "Beach.h"')
+    shutil.copy2(root/'iphone/Commands.inc',pad.parent)
+    replace(pad,'#include "Touch.inc"','#include "Touch.inc"\n#include "Commands.inc"')
     replace(pad,'    playingPad = pad;', '    playingPad = pad;\n'+hud)
 
 if __name__=='__main__':

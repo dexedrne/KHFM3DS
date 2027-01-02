@@ -6,6 +6,8 @@ project=$(cd "$(dirname "$0")/.." && pwd)
 if [[ ${1:-} != --check ]]; then
     test -f "$project/decomp/layout.tsv" || { echo "Initialize the decomp submodule first." >&2; exit 1; }
     iso=$(realpath "${1:?Pass the path to your ISO or --check}")
+    if [[ -n ${KHSMC_COAT:-} ]]; then coat=$(realpath "$KHSMC_COAT"); fi
+    if [[ -n ${KHSMC_VU1:-} ]]; then profiles=$(realpath "$KHSMC_VU1"); fi
     out=$PWD/KHSMC.ipa
     test -f "$iso" && test ! -e "$out" || { echo "Check the input ISO and choose a folder without KHSMC.ipa." >&2; exit 1; }
 fi
@@ -40,6 +42,13 @@ PYTHON
     exit
 fi
 ln -s "$iso" kh1.iso
+if [[ -n ${profiles:-} ]]; then
+    mkdir -p stage/vu1
+    cp "$profiles"/*.bin stage/vu1/
+fi
+if [[ -n ${coat:-} ]]; then
+    python3 kh/tools/action/coat.py kh1.iso "$coat" Coat.bin
+fi
 mymcplus blank.ps2 format
 python3 - <<'PY'
 from pathlib import Path
@@ -47,7 +56,7 @@ import build, translate, launcher, duo, action, bundle
 root = Path.cwd()
 backend = root/'ps/Backend'
 stage = root/'stage'
-stage.mkdir()
+stage.mkdir(exist_ok=True)
 build.JOBS = 2
 deps = build.prepare(root/'cache',desktop_metal=True)
 generated = translate.translate(root/'kh',root/'kh1.iso',stage,deps)
